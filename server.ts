@@ -146,12 +146,25 @@ interface CoopRoom {
   hostId: string;
   players: Map<string, RoomPlayer>;
   turrets: Map<string, RoomTurret>;
+  upgrades: Record<
+    'pulse' | 'skylance' | 'mortar' | 'aegis',
+    { damage: number; fireRate: number; range: number }
+  >;
   wave: number;
   waveActive: boolean;
   scrap: number;
   score: number;
   baseHp: number;
   kills: number;
+}
+
+function createRoomUpgrades(): CoopRoom['upgrades'] {
+  return {
+    pulse: { damage: 0, fireRate: 0, range: 0 },
+    skylance: { damage: 0, fireRate: 0, range: 0 },
+    mortar: { damage: 0, fireRate: 0, range: 0 },
+    aegis: { damage: 0, fireRate: 0, range: 0 },
+  };
 }
 
 const rooms = new Map<string, CoopRoom>();
@@ -312,6 +325,7 @@ async function startServer() {
           hostId: playerId,
           players: new Map(),
           turrets: new Map(),
+          upgrades: createRoomUpgrades(),
           wave: 0,
           waveActive: false,
           scrap: 260,
@@ -344,6 +358,7 @@ async function startServer() {
             score: room.score,
             baseHp: room.baseHp,
             turrets: [],
+            upgrades: room.upgrades,
           })
         );
         return;
@@ -387,6 +402,7 @@ async function startServer() {
             score: room.score,
             baseHp: room.baseHp,
             turrets: Array.from(room.turrets.values()),
+            upgrades: room.upgrades,
           })
         );
         broadcast(
@@ -463,6 +479,31 @@ async function startServer() {
           id,
           scrap: room.scrap,
         });
+      } else if (type === 'turret_upgraded') {
+        const defenseType = msg.defenseType as keyof CoopRoom['upgrades'];
+        const stat = msg.stat as 'damage' | 'fireRate' | 'range';
+        if (
+          room.upgrades[defenseType] &&
+          (stat === 'damage' || stat === 'fireRate' || stat === 'range')
+        ) {
+          const tier = Math.max(0, Math.min(3, Math.round(Number(msg.tier) || 0)));
+          room.upgrades[defenseType][stat] = tier;
+          if (typeof msg.scrap === 'number') {
+            room.scrap = Math.max(0, Math.round(msg.scrap));
+          }
+          broadcast(
+            room,
+            {
+              type: 'turret_upgraded',
+              defenseType,
+              stat,
+              tier,
+              scrap: room.scrap,
+              playerName: player.name,
+            },
+            playerId
+          );
+        }
       } else if (type === 'wave_started') {
         const wave = Math.max(1, Math.round(Number(msg.wave) || 1));
         room.wave = wave;

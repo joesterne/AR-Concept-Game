@@ -2,17 +2,36 @@ import * as xb from 'xrblocks';
 import type { BastionScene } from '../game/BastionScene';
 import {
   DEFENSE_BLUEPRINTS,
+  DEFENSE_ORDER,
   detectXRDeviceProfile,
   PULSE_CHARGE_MAX,
   sanitizePlayerName,
 } from '../game/rules';
+import {
+  calculateUpgradeCost,
+  computeEffectiveTurretStats,
+  MAX_UPGRADE_TIER,
+  UPGRADE_STAT_META,
+  UPGRADE_STATS,
+} from '../game/upgrades';
+import type { CombatLogEntry } from '../game/combatLog';
 import type {
   DefenseType,
   GameSnapshot,
   LeaderboardEntry,
+  UpgradeStat,
 } from '../game/types';
 
 import { BestiaryModal } from './BestiaryModal';
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
 
 export class GameShell {
   private root: HTMLElement;
@@ -62,6 +81,18 @@ export class GameShell {
   private muteBtnEl!: HTMLButtonElement;
   private xrBtnEl!: HTMLButtonElement;
   private turretBtns = new Map<DefenseType, HTMLButtonElement>();
+  private turretTierEls = new Map<DefenseType, HTMLElement>();
+  private upgradeUnitTitleEl!: HTMLElement;
+  private upgradeUnitStatsEl!: HTMLElement;
+  private upgradeBtns = new Map<
+    UpgradeStat,
+    { btn: HTMLButtonElement; costEl: HTMLElement; pips: HTMLElement[] }
+  >();
+  private combatLogOverlayEl!: HTMLElement;
+  private combatLogListEl!: HTMLElement;
+  private combatLogToggleBtn!: HTMLButtonElement;
+  private combatLogCollapsed = false;
+  private lastCombatLogSignature = '';
 
   constructor(root: HTMLElement, scene: BastionScene) {
     this.root = root;
@@ -170,14 +201,38 @@ export class GameShell {
             </div>
           </div>
 
+          <aside class="combat-log-overlay" id="combat-log-overlay" aria-label="Combat Event Log">
+            <div class="combat-log-head">
+              <span class="combat-log-title">COMBAT EVENT LOG</span>
+              <button
+                type="button"
+                class="combat-log-toggle"
+                id="btn-toggle-combat-log"
+                aria-expanded="true"
+                aria-label="Toggle Combat Event Log"
+                tabindex="-1"
+              >−</button>
+            </div>
+            <ol class="combat-log-list" id="combat-log-list"></ol>
+          </aside>
+
           <div class="hud-bottom-dock" id="hud-dock">
-            <div class="turret-slots" id="turret-slots"></div>
-            <div class="dock-actions">
-              <button type="button" class="btn-wave" id="btn-wave">LAUNCH WAVE 1</button>
-              <button type="button" class="btn-pulse" id="btn-pulse">
-                <span class="pulse-fill" id="hud-pulse-fill"></span>
-                <span class="pulse-label">PULSE [E]</span>
-              </button>
+            <div class="upgrade-strip" id="upgrade-strip" aria-label="Unit Progression Upgrades">
+              <div class="upgrade-summary">
+                <span class="upgrade-unit-title" id="upgrade-unit-title">PULSE CANNON · MK 0</span>
+                <span class="upgrade-unit-stats tabular" id="upgrade-unit-stats">DMG 18 · 2.30/s · 0.78m</span>
+              </div>
+              <div class="upgrade-btns" id="upgrade-btns"></div>
+            </div>
+            <div class="dock-main-row">
+              <div class="turret-slots" id="turret-slots"></div>
+              <div class="dock-actions">
+                <button type="button" class="btn-wave" id="btn-wave">LAUNCH WAVE 1</button>
+                <button type="button" class="btn-pulse" id="btn-pulse">
+                  <span class="pulse-fill" id="hud-pulse-fill"></span>
+                  <span class="pulse-label">PULSE [E]</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -290,6 +345,11 @@ export class GameShell {
     this.pulseFillEl = this.root.querySelector('#hud-pulse-fill')!;
     this.muteBtnEl = this.root.querySelector('#btn-mute')!;
     this.xrBtnEl = this.root.querySelector('#btn-xr')!;
+    this.upgradeUnitTitleEl = this.root.querySelector('#upgrade-unit-title')!;
+    this.upgradeUnitStatsEl = this.root.querySelector('#upgrade-unit-stats')!;
+    this.combatLogOverlayEl = this.root.querySelector('#combat-log-overlay')!;
+    this.combatLogListEl = this.root.querySelector('#combat-log-list')!;
+    this.combatLogToggleBtn = this.root.querySelector('#btn-toggle-combat-log')!;
     this.bestiaryModal = new BestiaryModal(
       this.root.querySelector('.game-shell')!,
       () => {
@@ -299,14 +359,14 @@ export class GameShell {
     );
 
     this.buildTurretSlots();
+    this.buildUpgradeButtons();
     this.bindClickEvents();
     this.syncVisibility();
   }
 
   private buildTurretSlots(): void {
     const container = this.root.querySelector('#turret-slots')!;
-    const order: DefenseType[] = ['pulse', 'skylance', 'mortar', 'aegis'];
-    for (const type of order) {
+    for (const type of DEFENSE_ORDER) {
       const bp = DEFENSE_BLUEPRINTS[type];
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -315,6 +375,7 @@ export class GameShell {
       btn.title = `${bp.name} (${bp.role})`;
       btn.innerHTML = `
         <span class="slot-key">${bp.hotkey}</span>
+        <span class="slot-tier" aria-hidden="true"></span>
         <span class="slot-name">${bp.name}</span>
         <span class="slot-meta">${bp.targetDomains.map((d) => d[0].toUpperCase()).join('/')} · ${bp.cost}</span>
       `;
@@ -324,6 +385,36 @@ export class GameShell {
       });
       container.appendChild(btn);
       this.turretBtns.set(type, btn);
+      this.turretTierEls.set(type, btn.querySelector('.slot-tier')!);
+    }
+  }
+
+  private buildUpgradeButtons(): void {
+    const container = this.root.querySelector('#upgrade-btns')!;
+    for (const stat of UPGRADE_STATS) {
+      const meta = UPGRADE_STAT_META[stat];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'upgrade-btn';
+      btn.dataset.upgradeStat = stat;
+      btn.title = `Upgrade ${meta.label} (+${meta.stepPercent}% per tier) for selected unit type`;
+      btn.innerHTML = `
+        <span class="upgrade-btn-top">
+          <span class="upgrade-stat-name">${meta.shortLabel} +${meta.stepPercent}%</span>
+          <span class="upgrade-cost tabular">0</span>
+        </span>
+        <span class="upgrade-pips">${Array.from({ length: MAX_UPGRADE_TIER }, () => '<span class="pip"></span>').join('')}</span>
+      `;
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.scene.upgradeTurretStat(this.snapshot.selectedDefense, stat);
+      });
+      container.appendChild(btn);
+      this.upgradeBtns.set(stat, {
+        btn,
+        costEl: btn.querySelector('.upgrade-cost')!,
+        pips: Array.from(btn.querySelectorAll('.pip')),
+      });
     }
   }
 
@@ -410,6 +501,14 @@ export class GameShell {
       this.activeModal = 'coop';
       this.syncVisibility();
       void this.refreshOpenRooms();
+    });
+
+    this.combatLogToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.combatLogCollapsed = !this.combatLogCollapsed;
+      this.combatLogOverlayEl.classList.toggle('is-collapsed', this.combatLogCollapsed);
+      this.combatLogToggleBtn.setAttribute('aria-expanded', String(!this.combatLogCollapsed));
+      this.combatLogToggleBtn.textContent = this.combatLogCollapsed ? '+' : '−';
     });
 
     // Pause Modal
@@ -575,13 +674,70 @@ export class GameShell {
 
     for (const [type, btn] of this.turretBtns.entries()) {
       const bp = DEFENSE_BLUEPRINTS[type];
+      const stats = computeEffectiveTurretStats(type, snap.turretUpgrades);
       btn.classList.toggle('selected', snap.selectedDefense === type);
       btn.classList.toggle('unaffordable', snap.scrap < bp.cost);
+      const tierEl = this.turretTierEls.get(type);
+      if (tierEl) {
+        tierEl.textContent = stats.totalTier > 0 ? `+${stats.totalTier}` : '';
+        tierEl.classList.toggle('visible', stats.totalTier > 0);
+      }
     }
+
+    const selType = snap.selectedDefense;
+    const selBp = DEFENSE_BLUEPRINTS[selType];
+    const selStats = computeEffectiveTurretStats(selType, snap.turretUpgrades);
+    this.upgradeUnitTitleEl.textContent = `${selBp.name.toUpperCase()} · MK ${selStats.totalTier}`;
+    this.upgradeUnitStatsEl.textContent =
+      selStats.splashRadius > 0
+        ? `DMG ${selStats.damage} · ${selStats.fireRate.toFixed(2)}/s · ${selStats.range.toFixed(2)}m (AOE ${selStats.splashRadius.toFixed(2)}m)`
+        : `DMG ${selStats.damage} · ${selStats.fireRate.toFixed(2)}/s · ${selStats.range.toFixed(2)}m`;
+
+    for (const stat of UPGRADE_STATS) {
+      const ref = this.upgradeBtns.get(stat);
+      if (!ref) continue;
+      const tier = snap.turretUpgrades[selType][stat];
+      const cost = calculateUpgradeCost(selType, stat, tier);
+      const isMax = cost === null || tier >= MAX_UPGRADE_TIER;
+      const canBuy = !isMax && snap.scrap >= cost;
+
+      ref.costEl.textContent = isMax ? 'MAX' : String(cost);
+      ref.btn.disabled = isMax;
+      ref.btn.classList.toggle('is-max', isMax);
+      ref.btn.classList.toggle('unaffordable', !isMax && !canBuy);
+      ref.pips.forEach((pip, idx) => {
+        pip.classList.toggle('filled', idx < tier);
+      });
+    }
+
+    this.renderCombatLog(snap.combatLog);
 
     if (this.activeModal === 'coop') {
       this.renderCoopPlayers();
     }
+  }
+
+  private renderCombatLog(entries: CombatLogEntry[]): void {
+    const signature = entries.map((e) => e.id).join('|') || '__empty__';
+    if (signature === this.lastCombatLogSignature) return;
+    this.lastCombatLogSignature = signature;
+
+    if (entries.length === 0) {
+      this.combatLogListEl.innerHTML = `<li class="combat-log-empty">Awaiting tactical telemetry…</li>`;
+      return;
+    }
+
+    this.combatLogListEl.innerHTML = entries
+      .map((entry) => {
+        const tag = entry.wave > 0 ? `W${entry.wave}` : 'CMD';
+        return `
+          <li class="combat-log-item tone-${entry.severity}" data-category="${entry.category}">
+            <span class="combat-log-badge tabular">${tag}</span>
+            <span class="combat-log-msg">${escapeHtml(entry.message)}</span>
+            <span class="combat-log-time tabular">${escapeHtml(entry.timestampLabel)}</span>
+          </li>`;
+      })
+      .join('');
   }
 
   public async handleGameOver(snap: GameSnapshot): Promise<void> {

@@ -3,14 +3,17 @@ import type {
   CoopRoomSummary,
   DefenseType,
   LeaderboardEntry,
+  TurretUpgradeState,
+  UpgradeStat,
 } from './types';
 
 export type CoopEvent =
-  | { type: 'room_joined'; roomCode: string; playerId: string; isHost: boolean; players: CoopPlayerInfo[]; wave: number; scrap: number; score: number; baseHp: number; turrets: Array<{ id: string; type: DefenseType; x: number; z: number; rotationY: number; ownerId: string; ownerName: string; ownerColor: string }> }
+  | { type: 'room_joined'; roomCode: string; playerId: string; isHost: boolean; players: CoopPlayerInfo[]; wave: number; scrap: number; score: number; baseHp: number; turrets: Array<{ id: string; type: DefenseType; x: number; z: number; rotationY: number; ownerId: string; ownerName: string; ownerColor: string }>; upgrades?: TurretUpgradeState }
   | { type: 'room_players'; players: CoopPlayerInfo[]; hostId: string }
   | { type: 'turret_placed'; turret: { id: string; type: DefenseType; x: number; z: number; rotationY: number; ownerId: string; ownerName: string; ownerColor: string }; scrap?: number }
   | { type: 'turret_moved'; id: string; x: number; z: number; rotationY: number }
   | { type: 'turret_removed'; id: string; scrap?: number }
+  | { type: 'turret_upgraded'; defenseType: DefenseType; stat: UpgradeStat; tier: number; scrap?: number; playerName?: string }
   | { type: 'wave_started'; wave: number }
   | { type: 'cursor_update'; playerId: string; x: number; y: number; z: number; pinching: boolean }
   | { type: 'pulse_triggered'; playerId: string }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SoundManager } from './audio';
 import {
   BESTIARY_ENTRIES,
   filterBestiaryByDomain,
@@ -18,12 +19,37 @@ import {
   computeArenaPlacementFromHead,
   computeWavePlan,
   cycleDefenseType,
+  DEFENSE_ORDER,
   detectXRDeviceProfile,
   ENEMY_ARCHETYPES,
   isValidPlacement,
   sanitizePlayerName,
   snapToIslandPoint,
 } from './rules';
+import {
+  computeSpatialCueParams,
+  DEFAULT_LISTENER_POSE,
+  SoundCooldownTracker,
+  TURRET_FIRE_CUE_PROFILES,
+  UNIT_ENTRY_CUE_PROFILES,
+} from './soundCues';
+import {
+  calculateUpgradeCost,
+  canAffordUpgrade,
+  computeEffectiveTurretStats,
+  createInitialUpgrades,
+  MAX_UPGRADE_TIER,
+} from './upgrades';
+import {
+  appendCombatEvent,
+  formatCitadelHitMessage,
+  formatMissionClock,
+  formatOrbitalPulseMessage,
+  formatUpgradeEventMessage,
+  formatWaveClearedMessage,
+  MAX_COMBAT_LOG_ENTRIES,
+  type CombatLogEntry,
+} from './combatLog';
 import type { EnemyType } from './types';
 
 test('wave plan scales enemy count, hp, speed, and unlocks land/sea/air domains', () => {
@@ -160,5 +186,145 @@ test('Bestiary animation library produces subtle idle curves and telegraphed att
     assert.ok(strikePose.glowIntensity > 1.2, `${type} attack strike must pulse emissive glow`);
   }
 });
+
+test('SoundManager cues cover all land/air/sea unit entries, turret fire profiles, spatial panning, and cooldown throttling', () => {
+  const allEnemyTypes = Object.keys(ENEMY_ARCHETYPES) as EnemyType[];
+  for (const type of allEnemyTypes) {
+    const profile = UNIT_ENTRY_CUE_PROFILES[type];
+    assert.equal(profile.domain, ENEMY_ARCHETYPES[type].domain);
+    assert.ok(profile.durationSec > 0);
+    assert.ok(profile.cooldownMs >= 200);
+  }
+
+  for (const defense of DEFENSE_ORDER) {
+    const fire = TURRET_FIRE_CUE_PROFILES[defense];
+    assert.ok(fire.label.length > 0);
+    assert.ok(fire.durationSec > 0);
+    assert.ok(fire.cooldownMs > 0);
+  }
+
+  // Left vs Right spatial panning and distance attenuation
+  const left = computeSpatialCueParams({ x: -1.1, y: 1.4, z: -1.2 }, DEFAULT_LISTENER_POSE);
+  const right = computeSpatialCueParams({ x: 1.1, y: 1.4, z: -1.2 }, DEFAULT_LISTENER_POSE);
+  const far = computeSpatialCueParams({ x: 0, y: 1.4, z: -4.2 }, DEFAULT_LISTENER_POSE);
+  const near = computeSpatialCueParams({ x: 0, y: 1.4, z: -0.7 }, DEFAULT_LISTENER_POSE);
+  const behind = computeSpatialCueParams({ x: 0, y: 1.4, z: 1.5 }, DEFAULT_LISTENER_POSE);
+
+  assert.ok(left.pan < -0.5, 'left unit must pan negative');
+  assert.ok(right.pan > 0.5, 'right unit must pan positive');
+  assert.ok(far.gainScale < near.gainScale, 'distant cue must attenuate relative to near cue');
+  assert.ok(behind.filterBiasHz < near.filterBiasHz, 'rear cue must roll off high frequencies');
+
+  // Cooldown tracker rate limits rapid bursts
+  const tracker = new SoundCooldownTracker();
+  assert.equal(tracker.tryAcquire('entry:scuttler', 1000, 260), true);
+  assert.equal(tracker.tryAcquire('entry:scuttler', 1100, 260), false);
+  assert.equal(tracker.tryAcquire('entry:scuttler', 1300, 260), true);
+
+  // SoundManager records spatial unit entries and turret fire cues cleanly and respects mute
+  const sm = new SoundManager();
+  assert.equal(sm.playUnitEntry('viper', { x: -0.9, y: 1.9, z: -1.3 }, 1000), true);
+  assert.equal(sm.playUnitEntry('viper', { x: -0.9, y: 1.9, z: -1.3 }, 1050), false);
+  assert.equal(sm.playTurretFire('skylance', { x: 0.85, y: 1.2, z: -1.3 }, 1200), true);
+  assert.equal(sm.getStats().entryCuesPlayed, 1);
+  assert.equal(sm.getStats().turretFireCuesPlayed, 1);
+  assert.ok(sm.getStats().lastPan > 0.4);
+
+  sm.setMuted(true);
+  assert.equal(sm.playUnitEntry('ironclad', { x: 0, y: 1.0, z: -1.5 }, 2000), false);
+  assert.equal(sm.playTurretFire('mortar', { x: 0, y: 1.0, z: -1.5 }, 2000), false);
+});
+
+test('Turret progression scales damage, fire rate, and range per unit type up to max tier', () => {
+  const upgrades = createInitialUpgrades();
+  const basePulse = computeEffectiveTurretStats('pulse', upgrades);
+  const baseSky = computeEffectiveTurretStats('skylance', upgrades);
+  assert.equal(basePulse.totalTier, 0);
+  assert.equal(basePulse.damage, 18);
+  assert.equal(basePulse.rangeScale, 1);
+
+  const dmgCost0 = calculateUpgradeCost('pulse', 'damage', 0);
+  const dmgCost1 = calculateUpgradeCost('pulse', 'damage', 1);
+  const dmgCost2 = calculateUpgradeCost('pulse', 'damage', 2);
+  const dmgCostMax = calculateUpgradeCost('pulse', 'damage', MAX_UPGRADE_TIER);
+  assert.ok(dmgCost0 !== null && dmgCost1 !== null && dmgCost2 !== null);
+  assert.ok(dmgCost1 > dmgCost0 && dmgCost2 > dmgCost1);
+  assert.equal(dmgCostMax, null);
+
+  assert.equal(canAffordUpgrade(dmgCost0, 'pulse', 'damage', 0), true);
+  assert.equal(canAffordUpgrade(dmgCost0 - 1, 'pulse', 'damage', 0), false);
+  assert.equal(canAffordUpgrade(999, 'pulse', 'damage', MAX_UPGRADE_TIER), false);
+
+  upgrades.pulse.damage = 2;
+  upgrades.pulse.fireRate = 1;
+  upgrades.pulse.range = 3;
+  const upgradedPulse = computeEffectiveTurretStats('pulse', upgrades);
+  assert.ok(upgradedPulse.damage > basePulse.damage);
+  assert.ok(upgradedPulse.fireRate > basePulse.fireRate);
+  assert.ok(upgradedPulse.range > basePulse.range);
+  assert.equal(upgradedPulse.totalTier, 6);
+
+  // Upgrading pulse must leave other unit types untouched
+  const untouchedSky = computeEffectiveTurretStats('skylance', upgrades);
+  assert.deepEqual(untouchedSky, baseSky);
+
+  // Mortar splash radius scales modestly with range upgrades
+  const baseMortar = computeEffectiveTurretStats('mortar', upgrades);
+  upgrades.mortar.range = 2;
+  const rangedMortar = computeEffectiveTurretStats('mortar', upgrades);
+  assert.ok(rangedMortar.splashRadius > baseMortar.splashRadius);
+});
+
+test('Combat Event Log retains only the latest 5 critical actions newest-first and formats threats & max tiers', () => {
+  let log: CombatLogEntry[] = [];
+  for (let i = 1; i <= 7; i++) {
+    log = appendCombatEvent(log, {
+      id: `ev-${i}`,
+      message: `Event ${i}`,
+      category: 'wave',
+      severity: 'info',
+      wave: i,
+      timestampLabel: formatMissionClock(i * 15),
+    });
+  }
+
+  assert.equal(log.length, MAX_COMBAT_LOG_ENTRIES);
+  assert.deepEqual(
+    log.map((e) => e.id),
+    ['ev-7', 'ev-6', 'ev-5', 'ev-4', 'ev-3']
+  );
+  assert.equal(log[0].timestampLabel, '01:45');
+
+  assert.equal(
+    formatWaveClearedMessage(12, ['air']),
+    'Wave 12: Air Raid Defeated'
+  );
+  assert.equal(
+    formatWaveClearedMessage(2, ['land', 'sea']),
+    'Wave 2: Amphibious Assault Defeated'
+  );
+
+  const upgrades = createInitialUpgrades();
+  upgrades.pulse.damage = MAX_UPGRADE_TIER;
+  assert.equal(
+    formatUpgradeEventMessage('pulse', 'damage', MAX_UPGRADE_TIER, upgrades),
+    'Pulse Cannon Damage reached Max Tier'
+  );
+
+  upgrades.pulse.fireRate = MAX_UPGRADE_TIER;
+  upgrades.pulse.range = MAX_UPGRADE_TIER;
+  assert.equal(
+    formatUpgradeEventMessage('pulse', 'range', MAX_UPGRADE_TIER, upgrades),
+    'Pulse Cannon reached Max Tier'
+  );
+
+  assert.equal(
+    formatOrbitalPulseMessage(4),
+    'Orbital Pulse discharged (4 hostiles struck)'
+  );
+  assert.equal(formatCitadelHitMessage(0, 100), 'Citadel Core breached!');
+});
+
+
 
 

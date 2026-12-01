@@ -1,3 +1,5 @@
+import type { CombatLogEntry } from './combatLog';
+
 export type Domain = 'land' | 'air' | 'sea';
 
 export type DefenseType = 'pulse' | 'skylance' | 'mortar' | 'aegis';
@@ -112,6 +114,12 @@ export interface CoopRoomSummary {
   status: 'lobby' | 'playing';
 }
 
+export type UpgradeStat = 'damage' | 'fireRate' | 'range';
+
+export type TurretUpgradeLevels = Record<UpgradeStat, number>;
+
+export type TurretUpgradeState = Record<DefenseType, TurretUpgradeLevels>;
+
 export interface GameSnapshot {
   state: GameState;
   wave: number;
@@ -125,6 +133,7 @@ export interface GameSnapshot {
   maxBaseHp: number;
   pulseCharge: number;
   selectedDefense: DefenseType;
+  turretUpgrades: TurretUpgradeState;
   muted: boolean;
   xrActive: boolean;
   simulatorActive: boolean;
@@ -133,4 +142,5 @@ export interface GameSnapshot {
   isCoopHost: boolean;
   turretCount: number;
   activeDomains: Domain[];
+  combatLog: CombatLogEntry[];
 }

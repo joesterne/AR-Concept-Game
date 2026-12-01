@@ -292,6 +292,7 @@ export interface TurretVisuals {
   rangeRing: THREE.Mesh;
   auraDome?: THREE.Mesh;
   ownerRing: THREE.Mesh;
+  accentMat: THREE.MeshStandardMaterial;
 }
 
 export function createTurretModel(
@@ -519,6 +520,7 @@ export function createTurretModel(
     rangeRing,
     auraDome,
     ownerRing,
+    accentMat,
   };
 }
 

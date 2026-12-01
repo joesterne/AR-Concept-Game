@@ -402,20 +402,272 @@ canvas {
   border-color: rgba(239, 68, 68, 0.5);
 }
 
+/* FLOATING COMBAT EVENT LOG OVERLAY */
+.combat-log-overlay {
+  position: fixed;
+  top: 62px;
+  right: 18px;
+  width: min(372px, 38vw);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-steel);
+  border-left: 3px solid var(--cyan);
+  border-radius: 8px;
+  padding: 7px 10px 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 24;
+}
+
+.combat-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.combat-log-title {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--cyan);
+}
+
+.combat-log-toggle {
+  pointer-events: auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--text-main);
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.combat-log-toggle:hover {
+  border-color: var(--cyan);
+}
+
+.combat-log-overlay.is-collapsed .combat-log-list {
+  display: none;
+}
+
+.combat-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.combat-log-empty {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  padding: 3px 2px;
+}
+
+.combat-log-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(6, 15, 29, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-left: 2.5px solid var(--cyan);
+  font-size: 0.74rem;
+  line-height: 1.28;
+}
+
+.combat-log-item.tone-good {
+  border-left-color: var(--emerald);
+}
+
+.combat-log-item.tone-warn {
+  border-left-color: var(--amber);
+}
+
+.combat-log-item.tone-critical {
+  border-left-color: var(--danger);
+  background: rgba(69, 10, 10, 0.45);
+}
+
+.combat-log-badge {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--cyan);
+}
+
+.combat-log-item.tone-good .combat-log-badge {
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--emerald);
+}
+
+.combat-log-item.tone-warn .combat-log-badge {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.combat-log-item.tone-critical .combat-log-badge {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.combat-log-msg {
+  color: var(--text-main);
+  overflow-wrap: break-word;
+}
+
+.combat-log-time {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.66rem;
+  color: var(--text-muted);
+}
+
 /* BOTTOM TACTICAL DOCK */
 .hud-bottom-dock {
   align-self: center;
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
   padding: 8px 12px;
   background: var(--bg-panel);
   border: 1px solid var(--border-steel);
   border-radius: 10px;
   pointer-events: auto;
   max-width: min(940px, 96vw);
-  flex-wrap: wrap;
+}
+
+.dock-main-row {
+  display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.upgrade-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  background: rgba(6, 15, 29, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 7px;
+  flex-wrap: wrap;
+}
+
+.upgrade-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.upgrade-unit-title {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--amber);
+}
+
+.upgrade-unit-stats {
+  font-size: 0.72rem;
+  color: #cbd5e1;
+}
+
+.upgrade-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.upgrade-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 112px;
+  padding: 5px 9px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 6px;
+  color: var(--text-main);
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.upgrade-btn:hover:not(:disabled) {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.upgrade-btn.unaffordable {
+  opacity: 0.55;
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.upgrade-btn.is-max {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(6, 78, 59, 0.32);
+  cursor: default;
+}
+
+.upgrade-btn-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.upgrade-cost {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.upgrade-btn.is-max .upgrade-cost {
+  color: var(--emerald);
+}
+
+.upgrade-pips {
+  display: flex;
+  gap: 3px;
+  width: 100%;
+}
+
+.upgrade-pips .pip {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.upgrade-pips .pip.filled {
+  background: var(--cyan);
 }
 
 .turret-slots {
@@ -451,6 +703,20 @@ canvas {
   right: 6px;
   font-size: 0.65rem;
   color: var(--amber);
+}
+
+.slot-tier {
+  display: none;
+  position: absolute;
+  bottom: 4px;
+  right: 6px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--emerald);
+}
+
+.slot-tier.visible {
+  display: inline;
 }
 
 .slot-name {
@@ -1210,5 +1476,23 @@ canvas {
   .turret-slot {
     min-width: 76px;
     padding: 5px 7px;
+  }
+  .upgrade-strip {
+    gap: 6px;
+  }
+  .upgrade-btns {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .upgrade-btn {
+    min-width: 0;
+    padding: 5px 6px;
+  }
+  .combat-log-overlay {
+    top: 108px;
+    right: 10px;
+    width: min(260px, 68vw);
+    padding: 6px 8px;
   }
 }

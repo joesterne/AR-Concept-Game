@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import * as xb from 'xrblocks';
-import { GameAudio } from './audio';
+import { SoundManager } from './audio';
 import { BESTIARY_ENTRIES } from './bestiary';
+import type { SpatialPosition } from './soundCues';
 import {
   BESTIARY_ANIMATION_PROFILES,
   evaluateBestiaryPose,
@@ -50,7 +51,32 @@ import type {
   GameSnapshot,
   GameState,
   TurretData,
+  TurretUpgradeState,
+  UpgradeStat,
 } from './types';
+import {
+  calculateUpgradeCost,
+  cloneUpgrades,
+  computeEffectiveTurretStats,
+  createInitialUpgrades,
+  MAX_UPGRADE_TIER,
+  UPGRADE_STAT_META,
+  UPGRADE_STATS,
+} from './upgrades';
+import {
+  appendCombatEvent,
+  formatCitadelHitMessage,
+  formatMissionClock,
+  formatOrbitalPulseMessage,
+  formatTurretPlacedMessage,
+  formatTurretSoldMessage,
+  formatUpgradeEventMessage,
+  formatWaveClearedMessage,
+  formatWaveInboundMessage,
+  type CombatEventCategory,
+  type CombatEventSeverity,
+  type CombatLogEntry,
+} from './combatLog';
 
 // Pre-allocated zero-GC scratch math objects
 const _vecA = new THREE.Vector3();
@@ -63,6 +89,12 @@ const _scaleVec = new THREE.Vector3();
 const _color = new THREE.Color();
 const _pointerNdc = new THREE.Vector2();
 const _raycaster = new THREE.Raycaster();
+const _audioPos = new THREE.Vector3();
+const _camPos = new THREE.Vector3();
+const _camQuat = new THREE.Quaternion();
+const _camRight = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
 const _islandPlane = new THREE.Plane(
   new THREE.Vector3(0, 1, 0),
   -(ISLAND_CENTER.y + 0.012)
@@ -175,7 +207,7 @@ class TurretActor extends xb.Script {
 }
 
 export class BastionScene extends xb.Script {
-  public readonly audio = new GameAudio();
+  public readonly audio = new SoundManager();
   public readonly network = new NetworkClient();
   public isSoftwareGl = false;
 
@@ -218,6 +250,10 @@ export class BastionScene extends xb.Script {
   private pulseCharge = 45;
   private selectedDefense: DefenseType = 'pulse';
   private selectedTurretId: string | null = null;
+  private turretUpgrades: TurretUpgradeState = createInitialUpgrades();
+  private combatLog: CombatLogEntry[] = [];
+  private missionElapsedSec = 0;
+  private lastCitadelLogAt = -10;
 
   // Co-op State
   private coopPlayers: CoopPlayerInfo[] = [];
@@ -243,6 +279,8 @@ export class BastionScene extends xb.Script {
   private spatialStatusText: xb.UIText | null = null;
   private spatialWaveBtn: xb.UIButton | null = null;
   private spatialDefenseBtns = new Map<DefenseType, xb.UIButton>();
+  private spatialUpgradeText: xb.UIText | null = null;
+  private spatialUpgradeBtns = new Map<UpgradeStat, xb.UIButton>();
   private spatialSellBtn: xb.UIButton | null = null;
   private spatialBestiaryToggleBtn: xb.UIButton | null = null;
   private spatialBestiaryCard: xb.UICard | null = null;
@@ -802,6 +840,20 @@ export class BastionScene extends xb.Script {
     this.spatialDefenseBtns.set('mortar', mortarBtn);
     this.spatialDefenseBtns.set('aegis', aegisBtn);
 
+    this.spatialUpgradeText = new xb.UIText({
+      text: 'PULSE UPGRADES · MK 0',
+      style: { fontSize: 14, textAlign: 'center', color: '#fbbf24' },
+    });
+    const upgradeRowChildren = UPGRADE_STATS.map((stat) => {
+      const btn = new xb.UIButton({
+        label: `+${UPGRADE_STAT_META[stat].shortLabel}`,
+        style: { flexGrow: 1, ...inactiveBtnStyle },
+        onClick: () => void this.upgradeTurretStat(this.selectedDefense, stat),
+      });
+      this.spatialUpgradeBtns.set(stat, btn);
+      return btn;
+    });
+
     this.spatialSellBtn = new xb.UIButton({
       label: 'Sell',
       icon: 'sell',
@@ -835,6 +887,11 @@ export class BastionScene extends xb.Script {
         new xb.UIPanel({
           style: { width: '100%', flexDirection: 'row', gap: 8 },
           children: [mortarBtn, aegisBtn],
+        }),
+        this.spatialUpgradeText,
+        new xb.UIPanel({
+          style: { width: '100%', flexDirection: 'row', gap: 6 },
+          children: upgradeRowChildren,
         }),
         this.spatialWaveBtn,
         new xb.UIButton({
@@ -1185,7 +1242,10 @@ export class BastionScene extends xb.Script {
           if (!entry.data.dead && xb.objectIsDescendantOf(hitObj, entry.visuals.group)) {
             this.damageEnemy(eid, 16, true);
             this.spawnParticles(entry.data.x, entry.data.y + 0.05, entry.data.z, 6, 0x38bdf8);
-            this.audio.playShot('pulse');
+            this.audio.playTurretFire(
+              'pulse',
+              this.arenaLocalToWorld(entry.data.x, entry.data.y + 0.05, entry.data.z)
+            );
             return;
           }
         }
@@ -1200,6 +1260,7 @@ export class BastionScene extends xb.Script {
             this.draggingTurretId = tid;
             this.selectedTurretId = tid;
             actor.visuals.rangeRing.visible = true;
+            this.selectDefense(actor.data.type);
             return;
           }
         }
@@ -1269,6 +1330,9 @@ export class BastionScene extends xb.Script {
         this.score = ev.score;
         this.baseHp = ev.baseHp;
         this.wave = ev.wave;
+        if (ev.upgrades) {
+          this.turretUpgrades = cloneUpgrades(ev.upgrades);
+        }
         for (const t of ev.turrets) {
           this.spawnTurretActor({
             id: t.id,
@@ -1284,6 +1348,11 @@ export class BastionScene extends xb.Script {
           });
         }
         this.syncAllyBeacons();
+        this.pushCombatEvent(
+          'squad',
+          'good',
+          `Squad Room ${ev.roomCode} linked (${ev.players.length}/4)`
+        );
         this.onBannerMessage(
           `Squad Room ${ev.roomCode} active (${ev.players.length}/4)`,
           'good'
@@ -1308,7 +1377,15 @@ export class BastionScene extends xb.Script {
             cooldown: 0,
             level: 1,
           });
-          this.audio.playPlace(ev.turret.type);
+          this.audio.playPlace(
+            ev.turret.type,
+            this.arenaLocalToWorld(ev.turret.x, 0.04, ev.turret.z)
+          );
+          this.pushCombatEvent(
+            'turret',
+            'info',
+            `${ev.turret.ownerName}: ${formatTurretPlacedMessage(ev.turret.type)}`
+          );
         }
         if (typeof ev.scrap === 'number') this.scrap = ev.scrap;
         this.emitSnapshot(true);
@@ -1324,6 +1401,26 @@ export class BastionScene extends xb.Script {
       } else if (ev.type === 'turret_removed') {
         this.removeTurretActor(ev.id);
         if (typeof ev.scrap === 'number') this.scrap = ev.scrap;
+        this.emitSnapshot(true);
+      } else if (ev.type === 'turret_upgraded') {
+        this.turretUpgrades[ev.defenseType][ev.stat] = ev.tier;
+        this.applyVisualUpgradesForType(ev.defenseType);
+        if (typeof ev.scrap === 'number') this.scrap = ev.scrap;
+        this.audio.playUpgrade(ev.defenseType, ev.tier);
+        this.pushCombatEvent(
+          'upgrade',
+          ev.tier >= MAX_UPGRADE_TIER ? 'good' : 'info',
+          formatUpgradeEventMessage(
+            ev.defenseType,
+            ev.stat,
+            ev.tier,
+            this.turretUpgrades
+          )
+        );
+        this.onBannerMessage(
+          `Squad Upgraded ${DEFENSE_BLUEPRINTS[ev.defenseType].name} ${UPGRADE_STAT_META[ev.stat].label} Mk.${ev.tier}`,
+          'good'
+        );
         this.emitSnapshot(true);
       } else if (ev.type === 'wave_started') {
         if (!this.waveActive || this.wave < ev.wave) {
@@ -1435,6 +1532,7 @@ export class BastionScene extends xb.Script {
     this.placeStarterBastionTurret();
     this.state = 'playing';
     document.body.dataset.state = 'playing';
+    this.pushCombatEvent('wave', 'info', 'Bastion Armed · Ready for Wave 1');
     if (xb.core.simulatorRunning) {
       this.frameOverviewCamera(false);
     }
@@ -1492,6 +1590,24 @@ export class BastionScene extends xb.Script {
     this.maxBaseHp = STARTING_BASE_HP;
     this.pulseCharge = 50;
     this.selectedTurretId = null;
+    this.turretUpgrades = createInitialUpgrades();
+    this.combatLog = [];
+    this.missionElapsedSec = 0;
+    this.lastCitadelLogAt = -10;
+  }
+
+  private pushCombatEvent(
+    category: CombatEventCategory,
+    severity: CombatEventSeverity,
+    message: string
+  ): void {
+    this.combatLog = appendCombatEvent(this.combatLog, {
+      category,
+      severity,
+      message,
+      wave: this.wave,
+      timestampLabel: formatMissionClock(this.missionElapsedSec),
+    });
   }
 
   private placeStarterBastionTurret(): void {
@@ -1554,7 +1670,7 @@ export class BastionScene extends xb.Script {
     };
 
     this.spawnTurretActor(turret);
-    this.audio.playPlace(type);
+    this.audio.playPlace(type, this.arenaLocalToWorld(turret.x, 0.04, turret.z));
     this.pulseHaptics(0.42, 40);
     this.spawnParticles(
       turret.x,
@@ -1581,6 +1697,7 @@ export class BastionScene extends xb.Script {
       });
     }
 
+    this.pushCombatEvent('turret', 'info', formatTurretPlacedMessage(type));
     this.emitSnapshot(true);
     return true;
   }
@@ -1597,8 +1714,10 @@ export class BastionScene extends xb.Script {
       (moved) => this.handleTurretMoved(moved),
       (sel) => {
         this.selectedTurretId = sel.data.id;
+        this.selectDefense(sel.data.type);
       }
     );
+    this.applyTurretVisualUpgrades(actor);
     this.turretsGroup.add(actor);
     this.turretActors.set(data.id, actor);
   }
@@ -1623,7 +1742,10 @@ export class BastionScene extends xb.Script {
       actor.data.z = Math.sin(angle) * r;
       actor.position.set(actor.data.x, 0.012, actor.data.z);
     }
-    this.audio.playPlace(actor.data.type);
+    this.audio.playPlace(
+      actor.data.type,
+      this.arenaLocalToWorld(actor.data.x, 0.04, actor.data.z)
+    );
     if (this.network.roomCode) {
       this.network.send({
         type: 'turret_moved',
@@ -1648,8 +1770,10 @@ export class BastionScene extends xb.Script {
     if (!actor) return;
     const refund = calculateTurretRefund(actor.data.type);
     this.scrap += refund;
+    const soldType = actor.data.type;
     this.spawnParticles(actor.data.x, 0.06, actor.data.z, 8, 0xfbbf24);
     this.removeTurretActor(id);
+    this.pushCombatEvent('turret', 'warn', formatTurretSoldMessage(soldType, refund));
     if (this.network.roomCode) {
       this.network.send({
         type: 'turret_removed',
@@ -1658,6 +1782,87 @@ export class BastionScene extends xb.Script {
       });
     }
     this.emitSnapshot(true);
+  }
+
+  public upgradeTurretStat(type: DefenseType, stat: UpgradeStat): boolean {
+    if (this.state !== 'playing') return false;
+    const currentTier = this.turretUpgrades[type][stat];
+    const cost = calculateUpgradeCost(type, stat, currentTier);
+    const bp = DEFENSE_BLUEPRINTS[type];
+    const meta = UPGRADE_STAT_META[stat];
+
+    if (cost === null || currentTier >= MAX_UPGRADE_TIER) {
+      this.onBannerMessage(`${bp.name} ${meta.label} already at MAX Tier`, 'info');
+      return false;
+    }
+    if (this.scrap < cost) {
+      this.onBannerMessage(
+        `Need ${cost} Scrap to upgrade ${bp.name} ${meta.label}`,
+        'warn'
+      );
+      return false;
+    }
+
+    this.scrap -= cost;
+    const nextTier = currentTier + 1;
+    this.turretUpgrades[type][stat] = nextTier;
+    this.applyVisualUpgradesForType(type);
+
+    let firstWorldPos: SpatialPosition | undefined;
+    for (const actor of this.turretActors.values()) {
+      if (actor.data.type !== type) continue;
+      const wp = this.arenaLocalToWorld(actor.data.x, 0.08, actor.data.z);
+      if (!firstWorldPos) firstWorldPos = wp;
+      this.spawnParticles(actor.data.x, 0.09, actor.data.z, 10, 0xfbbf24);
+    }
+    this.audio.playUpgrade(type, nextTier, firstWorldPos);
+    this.pulseHaptics(0.4, 35);
+    const upgradeMsg = formatUpgradeEventMessage(
+      type,
+      stat,
+      nextTier,
+      this.turretUpgrades
+    );
+    this.pushCombatEvent(
+      'upgrade',
+      nextTier >= MAX_UPGRADE_TIER ? 'good' : 'info',
+      upgradeMsg
+    );
+    this.onBannerMessage(
+      `${bp.name} ${meta.label} upgraded to Mk.${nextTier}`,
+      'good'
+    );
+
+    if (this.network.roomCode) {
+      this.network.send({
+        type: 'turret_upgraded',
+        defenseType: type,
+        stat,
+        tier: nextTier,
+        scrap: this.scrap,
+      });
+    }
+
+    this.emitSnapshot(true);
+    return true;
+  }
+
+  private applyVisualUpgradesForType(type: DefenseType): void {
+    for (const actor of this.turretActors.values()) {
+      if (actor.data.type === type) {
+        this.applyTurretVisualUpgrades(actor);
+      }
+    }
+  }
+
+  private applyTurretVisualUpgrades(actor: TurretActor): void {
+    const stats = computeEffectiveTurretStats(actor.data.type, this.turretUpgrades);
+    actor.data.level = 1 + stats.totalTier;
+    actor.visuals.rangeRing.scale.setScalar(stats.rangeScale);
+    if (actor.visuals.auraDome) {
+      actor.visuals.auraDome.scale.setScalar(stats.rangeScale);
+    }
+    actor.visuals.accentMat.emissiveIntensity = 0.55 + stats.totalTier * 0.14;
   }
 
   public startNextWave(): void {
@@ -1677,6 +1882,11 @@ export class BastionScene extends xb.Script {
     const domainLabel = this.wavePlan.domains
       .map((d) => d.toUpperCase())
       .join(' + ');
+    this.pushCombatEvent(
+      'wave',
+      waveNum >= 3 ? 'warn' : 'info',
+      formatWaveInboundMessage(waveNum, this.wavePlan.domains)
+    );
     this.onBannerMessage(
       `WAVE ${waveNum} INBOUND · ${domainLabel}`,
       waveNum >= 3 ? 'warn' : 'info'
@@ -1707,11 +1917,18 @@ export class BastionScene extends xb.Script {
       this.pulseWaveMesh.visible = true;
       this.pulseWaveMesh.scale.setScalar(1);
     }
+    let targetsHit = 0;
     for (const [eid, entry] of this.enemyVisuals.entries()) {
       if (entry.data.dead) continue;
+      targetsHit += 1;
       entry.data.slowTimer = 3.0;
       this.damageEnemy(eid, 65, false);
     }
+    this.pushCombatEvent(
+      'pulse',
+      'critical',
+      formatOrbitalPulseMessage(targetsHit)
+    );
     if (broadcast && this.network.roomCode) {
       this.network.send({ type: 'pulse_triggered' });
     }
@@ -1792,10 +2009,12 @@ export class BastionScene extends xb.Script {
     this.updateEnvironmentAnimations(dt);
     this.updateSpatialBestiaryAnimation(dt);
     this.updateCameraRig(dt);
+    this.updateAudioListener();
     this.updatePlacementGhost();
     this.updateAllyBeacons(dt);
 
     if (this.state === 'playing') {
+      this.missionElapsedSec += dt;
       // Visual hitstop freezes simulation step briefly while particles/shake tick
       if (this.hitstopTimer > 0) {
         this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
@@ -1846,6 +2065,32 @@ export class BastionScene extends xb.Script {
       buoy.position.y = -0.035 + Math.sin(t + phase) * 0.008;
       buoy.rotation.z = Math.sin(t * 0.8 + phase) * 0.08;
     }
+  }
+
+  private arenaLocalToWorld(
+    localX: number,
+    localY: number,
+    localZ: number
+  ): SpatialPosition {
+    _audioPos.set(localX, localY, localZ);
+    this.arenaRoot.localToWorld(_audioPos);
+    return { x: _audioPos.x, y: _audioPos.y, z: _audioPos.z };
+  }
+
+  private updateAudioListener(): void {
+    const cam = xb.core.camera;
+    if (!cam) return;
+    cam.getWorldPosition(_camPos);
+    cam.getWorldQuaternion(_camQuat);
+    _camRight.set(1, 0, 0).applyQuaternion(_camQuat);
+    _camFwd.set(0, 0, -1).applyQuaternion(_camQuat);
+    _camUp.set(0, 1, 0).applyQuaternion(_camQuat);
+    this.audio.updateListener({
+      position: { x: _camPos.x, y: _camPos.y, z: _camPos.z },
+      right: { x: _camRight.x, y: _camRight.y, z: _camRight.z },
+      forward: { x: _camFwd.x, y: _camFwd.y, z: _camFwd.z },
+      up: { x: _camUp.x, y: _camUp.y, z: _camUp.z },
+    });
   }
 
   private updateCameraRig(dt: number): void {
@@ -1932,6 +2177,14 @@ export class BastionScene extends xb.Script {
 
     this.placementGhost.visible = true;
     this.placementGhost.position.set(snapped.x, 0.018, snapped.z);
+    const effective = computeEffectiveTurretStats(
+      this.selectedDefense,
+      this.turretUpgrades
+    );
+    const ghostRangeRing = this.placementGhost.children[1];
+    if (ghostRangeRing) {
+      ghostRangeRing.scale.setScalar(effective.range / 0.78);
+    }
     const mat = this.placementGhostRing.material as THREE.MeshBasicMaterial;
     mat.color.setHex(valid ? DEFENSE_BLUEPRINTS[this.selectedDefense].accentColor : 0xef4444);
   }
@@ -1973,6 +2226,11 @@ export class BastionScene extends xb.Script {
         this.scrap += this.wavePlan.clearBonusScrap;
         this.score += this.wavePlan.clearBonusScore;
         this.pulseCharge = Math.min(PULSE_CHARGE_MAX, this.pulseCharge + 35);
+        this.pushCombatEvent(
+          'wave',
+          'good',
+          formatWaveClearedMessage(this.wave, this.wavePlan.domains)
+        );
         this.onBannerMessage(
           `WAVE ${this.wave} CLEARED · +${this.wavePlan.clearBonusScrap} SCRAP`,
           'good'
@@ -2087,11 +2345,12 @@ export class BastionScene extends xb.Script {
     for (const actor of this.turretActors.values()) {
       const t = actor.data;
       const bp = DEFENSE_BLUEPRINTS[t.type];
+      const stats = computeEffectiveTurretStats(t.type, this.turretUpgrades);
       t.cooldown = Math.max(0, t.cooldown - dt);
 
       // Aegis Pylon rotates crystal continuously and slows enemies in range
       if (t.type === 'aegis') {
-        actor.visuals.barrels.rotation.y += dt * 1.8;
+        actor.visuals.barrels.rotation.y += dt * (1.8 + stats.fireRateTier * 0.4);
         if (actor.visuals.auraDome) {
           actor.visuals.auraDome.rotation.y -= dt * 0.6;
         }
@@ -2101,15 +2360,18 @@ export class BastionScene extends xb.Script {
             const e = entry.data;
             if (e.dead) continue;
             const d = Math.hypot(e.x - t.x, e.z - t.z);
-            if (d <= bp.range) {
+            if (d <= stats.range) {
               e.slowTimer = 1.6;
-              this.damageEnemy(eid, bp.damage, false);
+              this.damageEnemy(eid, stats.damage, false);
               hitAny = true;
             }
           }
           if (hitAny) {
-            t.cooldown = 1 / bp.fireRate;
-            this.audio.playShot('aegis');
+            t.cooldown = 1 / stats.fireRate;
+            this.audio.playTurretFire(
+              'aegis',
+              this.arenaLocalToWorld(t.x, 0.14, t.z)
+            );
             this.spawnParticles(t.x, 0.14, t.z, 5, bp.accentColor);
           }
         }
@@ -2124,7 +2386,7 @@ export class BastionScene extends xb.Script {
         if (e.dead) continue;
         if (!canTargetDomain(t.type, e.domain)) continue;
         const d = Math.hypot(e.x - t.x, e.z - t.z);
-        if (d <= bp.range && d < bestDist) {
+        if (d <= stats.range && d < bestDist) {
           bestDist = d;
           bestTarget = e;
         }
@@ -2136,7 +2398,7 @@ export class BastionScene extends xb.Script {
         t.rotationY = desiredYaw;
 
         if (t.cooldown <= 0) {
-          t.cooldown = 1 / bp.fireRate;
+          t.cooldown = 1 / stats.fireRate;
           this.fireTurretProjectile(t, bestTarget);
         }
       }
@@ -2190,10 +2452,15 @@ export class BastionScene extends xb.Script {
     visuals.group.position.set(x, arch.altitude, z);
     this.enemiesGroup.add(visuals.group);
     this.enemyVisuals.set(data.id, { data, visuals });
+    this.audio.playUnitEntry(
+      type,
+      this.arenaLocalToWorld(x, arch.altitude, z)
+    );
   }
 
   private fireTurretProjectile(turret: TurretData, target: EnemyData): void {
     const bp = DEFENSE_BLUEPRINTS[turret.type];
+    const stats = computeEffectiveTurretStats(turret.type, this.turretUpgrades);
     const p = this.projectiles[this.nextProjectileIdx];
     this.nextProjectileIdx = (this.nextProjectileIdx + 1) % MAX_PROJECTILES;
 
@@ -2218,13 +2485,16 @@ export class BastionScene extends xb.Script {
         ? dy / flightTime + 0.5 * p.gravity * flightTime
         : dy / flightTime;
     p.life = flightTime + 0.25;
-    p.damage = bp.damage;
-    p.splashRadius = bp.splashRadius;
+    p.damage = stats.damage;
+    p.splashRadius = stats.splashRadius;
     p.color = bp.accentColor;
     p.fromEnemy = false;
     p.targetEnemyId = target.id;
 
-    this.audio.playShot(turret.type);
+    this.audio.playTurretFire(
+      turret.type,
+      this.arenaLocalToWorld(turret.x, startY, turret.z)
+    );
   }
 
   private fireEnemyAttack(enemy: EnemyData): void {
@@ -2285,7 +2555,7 @@ export class BastionScene extends xb.Script {
             hit = true;
             if (p.splashRadius > 0) {
               this.applySplashDamage(p.x, p.z, p.splashRadius, p.damage);
-              this.audio.playExplosion(true);
+              this.audio.playExplosion(true, this.arenaLocalToWorld(p.x, p.y, p.z));
               this.trauma = Math.min(1, this.trauma + 0.22);
             } else {
               this.damageEnemy(eid, p.damage, true);
@@ -2298,7 +2568,7 @@ export class BastionScene extends xb.Script {
           if (!hit && p.splashRadius > 0 && p.y <= 0.02) {
             this.applySplashDamage(p.x, p.z, p.splashRadius, p.damage);
             this.spawnParticles(p.x, 0.02, p.z, 12, p.color);
-            this.audio.playExplosion(true);
+            this.audio.playExplosion(true, this.arenaLocalToWorld(p.x, 0.02, p.z));
           }
           p.active = false;
         }
@@ -2369,7 +2639,10 @@ export class BastionScene extends xb.Script {
         this.hitstopTimer = 0.04;
         this.trauma = Math.min(1, this.trauma + 0.35);
       }
-      this.audio.playExplosion(heavy);
+      this.audio.playExplosion(
+        heavy,
+        this.arenaLocalToWorld(e.x, e.y + 0.04, e.z)
+      );
       this.spawnParticles(
         e.x,
         e.y + 0.04,
@@ -2392,6 +2665,11 @@ export class BastionScene extends xb.Script {
     this.spawnParticles(0, 0.22, 0, 12, 0xef4444);
 
     if (this.baseHp <= 0) {
+      this.pushCombatEvent(
+        'citadel',
+        'critical',
+        formatCitadelHitMessage(0, this.maxBaseHp)
+      );
       this.state = 'gameover';
       document.body.dataset.state = 'gameover';
       this.waveActive = false;
@@ -2400,6 +2678,15 @@ export class BastionScene extends xb.Script {
       this.onSnapshotChange(snap);
       this.onGameOverCallback(snap);
     } else {
+      const lowIntegrity = this.baseHp <= this.maxBaseHp * 0.3;
+      if (this.missionElapsedSec - this.lastCitadelLogAt >= 3.0 || lowIntegrity) {
+        this.lastCitadelLogAt = this.missionElapsedSec;
+        this.pushCombatEvent(
+          'citadel',
+          lowIntegrity ? 'critical' : 'warn',
+          formatCitadelHitMessage(this.baseHp, this.maxBaseHp)
+        );
+      }
       this.emitSnapshot();
     }
   }
@@ -2503,6 +2790,8 @@ export class BastionScene extends xb.Script {
       isCoopHost: this.isCoopHost,
       turretCount: this.turretActors.size,
       activeDomains,
+      turretUpgrades: cloneUpgrades(this.turretUpgrades),
+      combatLog: [...this.combatLog],
     };
   }
 
@@ -2527,6 +2816,24 @@ export class BastionScene extends xb.Script {
         btn.style.backgroundColor = selected ? '#164e63' : '#102238';
         btn.style.borderColor = selected ? '#38bdf8' : '#334155';
         btn.style.borderWidth = selected ? 1.5 : 1;
+      }
+      const selStats = computeEffectiveTurretStats(
+        snap.selectedDefense,
+        snap.turretUpgrades
+      );
+      if (this.spatialUpgradeText) {
+        this.spatialUpgradeText.text = `${DEFENSE_BLUEPRINTS[snap.selectedDefense].name.toUpperCase()} · MK ${selStats.totalTier}`;
+      }
+      for (const stat of UPGRADE_STATS) {
+        const uBtn = this.spatialUpgradeBtns.get(stat);
+        if (!uBtn) continue;
+        const tier = snap.turretUpgrades[snap.selectedDefense][stat];
+        const cost = calculateUpgradeCost(snap.selectedDefense, stat, tier);
+        uBtn.label =
+          cost === null
+            ? `${UPGRADE_STAT_META[stat].shortLabel} MAX`
+            : `+${UPGRADE_STAT_META[stat].shortLabel} ${cost}`;
+        uBtn.disabled = cost === null || snap.scrap < cost;
       }
       if (this.spatialSellBtn) {
         this.spatialSellBtn.disabled = !this.selectedTurretId;
