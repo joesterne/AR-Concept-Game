@@ -1,6 +1,9 @@
+import type { CombatEventSeverity } from './combatLog';
 import {
+  COMBAT_LOG_BLIP_PROFILE,
   computeSpatialCueParams,
   DEFAULT_LISTENER_POSE,
+  getCombatLogBlipFreqs,
   SoundCooldownTracker,
   TURRET_FIRE_CUE_PROFILES,
   UNIT_ENTRY_CUE_PROFILES,
@@ -13,6 +16,7 @@ export interface SoundManagerStats {
   muted: boolean;
   entryCuesPlayed: number;
   turretFireCuesPlayed: number;
+  logBlipCuesPlayed: number;
   lastCueKey: string | null;
   lastPan: number;
 }
@@ -30,6 +34,7 @@ export class SoundManager {
   private cooldowns = new SoundCooldownTracker();
   private entryCuesPlayed = 0;
   private turretFireCuesPlayed = 0;
+  private logBlipCuesPlayed = 0;
   private lastCueKey: string | null = null;
   private lastPan = 0;
 
@@ -39,6 +44,12 @@ export class SoundManager {
     if (this.muted) return null;
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
+      const nav = window.navigator as Navigator & {
+        userActivation?: { hasBeenActive: boolean };
+      };
+      if (nav.userActivation && !nav.userActivation.hasBeenActive) {
+        return null;
+      }
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext })
@@ -104,6 +115,7 @@ export class SoundManager {
       muted: this.muted,
       entryCuesPlayed: this.entryCuesPlayed,
       turretFireCuesPlayed: this.turretFireCuesPlayed,
+      logBlipCuesPlayed: this.logBlipCuesPlayed,
       lastCueKey: this.lastCueKey,
       lastPan: this.lastPan,
     };
@@ -511,6 +523,66 @@ export class SoundManager {
     osc.connect(gain).connect(target);
     osc.start(now);
     osc.stop(now + 0.24);
+  }
+
+  /**
+   * Plays a subtle, low-frequency telemetry blip when a new Combat Event Log
+   * entry slides into the overlay.
+   */
+  public playCombatLogBlip(
+    severity: CombatEventSeverity = 'info',
+    nowMs = performance.now()
+  ): boolean {
+    if (this.muted) return false;
+    if (
+      !this.cooldowns.tryAcquire(
+        'ui:combat-log-blip',
+        nowMs,
+        COMBAT_LOG_BLIP_PROFILE.cooldownMs
+      )
+    ) {
+      return false;
+    }
+
+    this.logBlipCuesPlayed += 1;
+    this.lastCueKey = 'ui:combat-log-blip';
+    this.lastPan = 0;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return true;
+
+    const now = ctx.currentTime;
+    const target = this.masterGain ?? ctx.destination;
+    const { startFreqHz, endFreqHz } = getCombatLogBlipFreqs(severity);
+
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = COMBAT_LOG_BLIP_PROFILE.waveform;
+    osc.frequency.setValueAtTime(startFreqHz, now);
+    osc.frequency.exponentialRampToValueAtTime(
+      Math.max(40, endFreqHz),
+      now + COMBAT_LOG_BLIP_PROFILE.durationSec
+    );
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(COMBAT_LOG_BLIP_PROFILE.lowpassHz, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(COMBAT_LOG_BLIP_PROFILE.gain, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,
+      now + COMBAT_LOG_BLIP_PROFILE.durationSec
+    );
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(target);
+
+    osc.start(now);
+    osc.stop(now + COMBAT_LOG_BLIP_PROFILE.durationSec + 0.015);
+    return true;
   }
 }
 

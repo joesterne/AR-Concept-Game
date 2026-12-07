@@ -101,8 +101,8 @@ canvas {
 
 .title-panel {
   pointer-events: auto;
-  width: min(410px, 92vw);
-  padding: 28px;
+  width: min(420px, 92vw);
+  padding: 24px 26px;
   background: rgba(8, 16, 28, 0.84);
   border: 1px solid var(--border-steel);
   border-left: 4px solid var(--amber);
@@ -110,7 +110,7 @@ canvas {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
 }
 
 .title-lockup {
@@ -173,6 +173,79 @@ canvas {
   gap: 10px;
 }
 
+.env-selector-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.env-selector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.env-active-badge {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--cyan);
+}
+
+.env-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.env-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.env-chip:hover {
+  border-color: var(--cyan);
+  color: var(--text-main);
+}
+
+.env-chip.active {
+  background: rgba(22, 78, 99, 0.7);
+  border-color: var(--cyan);
+  color: #f8fafc;
+}
+
+.env-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.env-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+
 .title-secondary-row {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -226,14 +299,18 @@ canvas {
 .control-hint {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: 14px;
   transform: translateX(-50%);
   margin: 0;
-  font-size: 0.8rem;
-  color: rgba(226, 232, 240, 0.78);
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: rgba(6, 17, 30, 0.72);
+  border: 1px solid rgba(125, 211, 252, 0.16);
+  font-size: 0.78rem;
+  color: rgba(226, 232, 240, 0.88);
   letter-spacing: 0.04em;
   white-space: nowrap;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
 
 /* PLAYING HUD */
@@ -412,11 +489,11 @@ canvas {
   border: 1px solid var(--border-steel);
   border-left: 3px solid var(--cyan);
   border-radius: 8px;
-  padding: 7px 10px 8px;
+  padding: 7px 6px 6px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   pointer-events: none;
   z-index: 24;
 }
@@ -426,6 +503,7 @@ canvas {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 0 4px;
 }
 
 .combat-log-title {
@@ -465,10 +543,34 @@ canvas {
 .combat-log-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 5px 5px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  max-height: 186px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  pointer-events: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(56, 189, 248, 0.48) rgba(6, 15, 29, 0.55);
+}
+
+.combat-log-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.combat-log-list::-webkit-scrollbar-track {
+  background: rgba(6, 15, 29, 0.55);
+  border-radius: 99px;
+}
+
+.combat-log-list::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.45);
+  border-radius: 99px;
+}
+
+.combat-log-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.72);
 }
 
 .combat-log-empty {
@@ -477,7 +579,28 @@ canvas {
   padding: 3px 2px;
 }
 
+@keyframes combat-log-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes combat-log-critical-glow {
+  0% {
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.36), 0 0 2px rgba(248, 113, 113, 0.28);
+  }
+  100% {
+    box-shadow: 0 0 15px rgba(239, 68, 68, 0.68), 0 0 6px rgba(248, 113, 113, 0.48);
+  }
+}
+
 .combat-log-item {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
@@ -489,6 +612,12 @@ canvas {
   border-left: 2.5px solid var(--cyan);
   font-size: 0.74rem;
   line-height: 1.28;
+  transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.22s ease;
+  animation: combat-log-slide-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .combat-log-item.tone-good {
@@ -500,8 +629,12 @@ canvas {
 }
 
 .combat-log-item.tone-critical {
+  border-color: rgba(239, 68, 68, 0.58);
   border-left-color: var(--danger);
-  background: rgba(69, 10, 10, 0.45);
+  background: rgba(69, 10, 10, 0.56);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.5), 0 0 4px rgba(248, 113, 113, 0.36);
+  animation: combat-log-slide-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both,
+    combat-log-critical-glow 1.8s ease-in-out 0.26s infinite alternate;
 }
 
 .combat-log-badge {
@@ -1017,6 +1150,81 @@ canvas {
   padding: 12px 0;
 }
 
+/* AR ENVIRONMENT MODAL */
+.env-hud-btn {
+  color: var(--cyan);
+  white-space: nowrap;
+}
+
+.env-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.env-option-card {
+  text-align: left;
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.env-option-card:hover {
+  border-color: var(--cyan);
+  background: rgba(15, 23, 42, 0.96);
+}
+
+.env-option-card.active {
+  background: rgba(12, 74, 110, 0.42);
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.22);
+}
+
+.env-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.env-option-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.env-option-name {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.92rem;
+  letter-spacing: 0.04em;
+}
+
+.env-option-tag {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--cyan);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.env-option-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.38;
+  color: var(--text-muted);
+}
+
 /* ENEMY BESTIARY MODAL */
 .bestiary-card {
   width: min(920px, 95vw);
@@ -1313,8 +1521,10 @@ canvas {
 @media (prefers-reduced-motion: reduce) {
   .bestiary-unit-svg *,
   .bestiary-entry[data-anim-mode='idle'] .bestiary-unit-svg *,
-  .bestiary-entry[data-anim-mode='attack'] .bestiary-unit-svg * {
+  .bestiary-entry[data-anim-mode='attack'] .bestiary-unit-svg *,
+  .combat-log-item {
     animation: none !important;
+    transition: none !important;
   }
 }
 
@@ -1467,8 +1677,12 @@ canvas {
     font-size: 0.78rem;
   }
   .coop-columns,
-  .bestiary-grid {
+  .bestiary-grid,
+  .env-modal-grid {
     grid-template-columns: 1fr;
+  }
+  .env-chip-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .bestiary-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1494,5 +1708,8 @@ canvas {
     right: 10px;
     width: min(260px, 68vw);
     padding: 6px 8px;
+  }
+  .combat-log-list {
+    max-height: 136px;
   }
 }

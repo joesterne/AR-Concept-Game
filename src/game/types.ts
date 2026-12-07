@@ -1,3 +1,4 @@
+import type { AREnvironmentId } from './arEnvironments';
 import type { CombatLogEntry } from './combatLog';
 
 export type Domain = 'land' | 'air' | 'sea';
@@ -143,4 +144,5 @@ export interface GameSnapshot {
   turretCount: number;
   activeDomains: Domain[];
   combatLog: CombatLogEntry[];
+  activeEnvironmentId: AREnvironmentId;
 }

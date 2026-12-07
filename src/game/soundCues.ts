@@ -1,3 +1,4 @@
+import type { CombatEventSeverity } from './combatLog';
 import { ENEMY_ARCHETYPES } from './rules';
 import type { DefenseType, Domain, EnemyType } from './types';
 
@@ -186,6 +187,48 @@ export const TURRET_FIRE_CUE_PROFILES: Record<DefenseType, TurretFireCueProfile>
     cooldownMs: 180,
   },
 };
+
+export interface CombatLogBlipProfile {
+  label: string;
+  waveform: OscillatorType;
+  startFreqHz: number;
+  endFreqHz: number;
+  lowpassHz: number;
+  durationSec: number;
+  gain: number;
+  cooldownMs: number;
+}
+
+export const COMBAT_LOG_BLIP_PROFILE: CombatLogBlipProfile = {
+  label: 'Combat Log Telemetry Blip',
+  waveform: 'sine',
+  startFreqHz: 150,
+  endFreqHz: 108,
+  lowpassHz: 360,
+  durationSec: 0.085,
+  gain: 0.048,
+  cooldownMs: 90,
+};
+
+export function getCombatLogBlipFreqs(severity: CombatEventSeverity): {
+  startFreqHz: number;
+  endFreqHz: number;
+} {
+  switch (severity) {
+    case 'good':
+      return { startFreqHz: 162, endFreqHz: 124 };
+    case 'warn':
+      return { startFreqHz: 136, endFreqHz: 96 };
+    case 'critical':
+      return { startFreqHz: 122, endFreqHz: 84 };
+    case 'info':
+    default:
+      return {
+        startFreqHz: COMBAT_LOG_BLIP_PROFILE.startFreqHz,
+        endFreqHz: COMBAT_LOG_BLIP_PROFILE.endFreqHz,
+      };
+  }
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));

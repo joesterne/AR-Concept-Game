@@ -7,7 +7,7 @@ import type {
 } from './types';
 import { MAX_UPGRADE_TIER, UPGRADE_STAT_META, UPGRADE_STATS } from './upgrades';
 
-export const MAX_COMBAT_LOG_ENTRIES = 5;
+export const MAX_COMBAT_LOG_ENTRIES = 15;
 
 export type CombatEventSeverity = 'info' | 'good' | 'warn' | 'critical';
 

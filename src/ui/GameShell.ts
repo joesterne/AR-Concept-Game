@@ -14,6 +14,11 @@ import {
   UPGRADE_STAT_META,
   UPGRADE_STATS,
 } from '../game/upgrades';
+import {
+  DEFAULT_AR_ENVIRONMENTS,
+  resolveAREnvironment,
+  type AREnvironmentId,
+} from '../game/arEnvironments';
 import type { CombatLogEntry } from '../game/combatLog';
 import type {
   DefenseType,
@@ -39,7 +44,7 @@ export class GameShell {
   private snapshot: GameSnapshot;
   private deviceProfile = detectXRDeviceProfile(navigator.userAgent);
   private playerName = 'Commander';
-  private activeModal: 'none' | 'coop' | 'leaderboard' | 'bestiary' = 'none';
+  private activeModal: 'none' | 'coop' | 'leaderboard' | 'bestiary' | 'env' = 'none';
   private leaderboardFilter: 'all' | 'solo' | 'coop' = 'all';
   private leaderboardEntries: LeaderboardEntry[] = [];
   private submittedRank: number | null = null;
@@ -54,6 +59,7 @@ export class GameShell {
   private gameOverModal!: HTMLElement;
   private coopModal!: HTMLElement;
   private leaderboardModal!: HTMLElement;
+  private envModal!: HTMLElement;
   private bestiaryModal!: BestiaryModal;
   private bannerEl!: HTMLElement;
 
@@ -80,6 +86,10 @@ export class GameShell {
   private pulseFillEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
   private xrBtnEl!: HTMLButtonElement;
+  private envBtnEl!: HTMLButtonElement;
+  private titleEnvGridEl!: HTMLElement;
+  private titleEnvBadgeEl!: HTMLElement;
+  private envModalGridEl!: HTMLElement;
   private turretBtns = new Map<DefenseType, HTMLButtonElement>();
   private turretTierEls = new Map<DefenseType, HTMLElement>();
   private upgradeUnitTitleEl!: HTMLElement;
@@ -132,6 +142,14 @@ export class GameShell {
               <input id="callsign-input" type="text" maxlength="18" value="${this.playerName}" placeholder="Commander" class="tactical-input" />
             </div>
 
+            <div class="env-selector-block" aria-label="Default AR Environment">
+              <div class="env-selector-head">
+                <span class="field-label">DEFAULT AR ENVIRONMENT</span>
+                <span class="env-active-badge" id="title-env-badge">TACTICAL</span>
+              </div>
+              <div class="env-chip-grid" id="title-env-grid"></div>
+            </div>
+
             <div class="title-actions">
               <button type="button" class="btn-primary" id="btn-deploy" data-start="true">
                 DEPLOY COMMAND
@@ -148,7 +166,7 @@ export class GameShell {
           <p class="control-hint">${
             this.deviceProfile === 'quest'
               ? 'Quest 3 Trigger or Pinch Place · Grip Move Tabletop · Stick Rotate · A/X Cycle Turret · B/Y Wave'
-              : 'Click Island Place · Drag or Pinch Turrets Move · 1-4 Blueprint · Space Launch Wave · B Bestiary · P Pause'
+              : 'Click Island Place · Drag or Pinch Turrets Move · 1-4 Blueprint · Space Launch Wave · V Environment · B Bestiary · P Pause'
           }</p>
         </section>
 
@@ -184,6 +202,7 @@ export class GameShell {
 
             <div class="hud-cluster hud-utils">
               <button type="button" class="squad-badge" id="hud-squad-badge" title="Co-op Squad">SOLO</button>
+              <button type="button" class="icon-btn env-hud-btn" id="btn-env" aria-label="Select AR Environment" tabindex="-1">ENV</button>
               <button type="button" class="icon-btn" id="btn-bestiary" aria-label="Open Enemy Bestiary" tabindex="-1">BESTIARY</button>
               <button type="button" class="icon-btn" id="btn-xr" aria-label="Enter XR or Simulator" tabindex="-1">XR</button>
               <button type="button" class="icon-btn" id="btn-mute" aria-label="Toggle Sound" tabindex="-1">
@@ -311,6 +330,18 @@ export class GameShell {
             <div id="leaderboard-list" class="leaderboard-list"></div>
           </div>
         </div>
+
+        <!-- AR ENVIRONMENT MODAL -->
+        <div class="modal-backdrop" id="env-modal" role="dialog" aria-modal="true" aria-label="AR Environment Presets">
+          <div class="modal-card wide">
+            <div class="modal-head">
+              <h2 class="modal-title">AR ENVIRONMENTS</h2>
+              <button type="button" class="close-btn" id="btn-close-env" aria-label="Close AR Environments">✕</button>
+            </div>
+            <p class="modal-sub">Switch default AR lighting, spatial stage, and XR simulator room presets.</p>
+            <div class="env-modal-grid" id="env-modal-grid"></div>
+          </div>
+        </div>
       </div>
     `;
 
@@ -321,6 +352,7 @@ export class GameShell {
     this.gameOverModal = this.root.querySelector('#gameover-modal')!;
     this.coopModal = this.root.querySelector('#coop-modal')!;
     this.leaderboardModal = this.root.querySelector('#leaderboard-modal')!;
+    this.envModal = this.root.querySelector('#env-modal')!;
     this.bannerEl = this.root.querySelector('#game-banner')!;
 
     this.nameInput = this.root.querySelector('#callsign-input')!;
@@ -345,6 +377,10 @@ export class GameShell {
     this.pulseFillEl = this.root.querySelector('#hud-pulse-fill')!;
     this.muteBtnEl = this.root.querySelector('#btn-mute')!;
     this.xrBtnEl = this.root.querySelector('#btn-xr')!;
+    this.envBtnEl = this.root.querySelector('#btn-env')!;
+    this.titleEnvGridEl = this.root.querySelector('#title-env-grid')!;
+    this.titleEnvBadgeEl = this.root.querySelector('#title-env-badge')!;
+    this.envModalGridEl = this.root.querySelector('#env-modal-grid')!;
     this.upgradeUnitTitleEl = this.root.querySelector('#upgrade-unit-title')!;
     this.upgradeUnitStatsEl = this.root.querySelector('#upgrade-unit-stats')!;
     this.combatLogOverlayEl = this.root.querySelector('#combat-log-overlay')!;
@@ -358,10 +394,72 @@ export class GameShell {
       }
     );
 
+    this.buildEnvironmentControls();
     this.buildTurretSlots();
     this.buildUpgradeButtons();
     this.bindClickEvents();
+    this.syncEnvironmentSelection(this.snapshot.activeEnvironmentId);
     this.syncVisibility();
+  }
+
+  private buildEnvironmentControls(): void {
+    this.titleEnvGridEl.innerHTML = DEFAULT_AR_ENVIRONMENTS.map(
+      (env) => `
+      <button type="button" class="env-chip" data-env-id="${env.id}" title="${escapeHtml(env.description)}">
+        <span class="env-swatch" style="background:${env.swatchHex}"></span>
+        <span class="env-chip-name">${escapeHtml(env.shortLabel)}</span>
+      </button>
+    `
+    ).join('');
+
+    this.titleEnvGridEl.querySelectorAll<HTMLButtonElement>('[data-env-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const envId = btn.dataset.envId as AREnvironmentId;
+        void this.scene.setAREnvironment(envId, false);
+      });
+    });
+
+    this.envModalGridEl.innerHTML = DEFAULT_AR_ENVIRONMENTS.map(
+      (env) => `
+      <button type="button" class="env-option-card" data-env-id="${env.id}">
+        <div class="env-option-head">
+          <span class="env-option-title-wrap">
+            <span class="env-swatch" style="background:${env.swatchHex}"></span>
+            <strong class="env-option-name">${escapeHtml(env.name)}</strong>
+          </span>
+          <span class="env-option-tag">${env.badge}</span>
+        </div>
+        <p class="env-option-desc">${escapeHtml(env.description)}</p>
+      </button>
+    `
+    ).join('');
+
+    this.envModalGridEl.querySelectorAll<HTMLButtonElement>('[data-env-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        const envId = btn.dataset.envId as AREnvironmentId;
+        void this.scene.setAREnvironment(envId, true);
+        this.activeModal = 'none';
+        this.syncVisibility();
+      });
+    });
+  }
+
+  private syncEnvironmentSelection(activeId: AREnvironmentId): void {
+    const active = resolveAREnvironment(activeId);
+    this.titleEnvBadgeEl.textContent = active.badge;
+    this.envBtnEl.textContent = `ENV · ${active.shortLabel}`;
+    this.titleEnvGridEl.querySelectorAll<HTMLElement>('[data-env-id]').forEach((el) => {
+      const isSelected = el.dataset.envId === active.id;
+      el.classList.toggle('active', isSelected);
+      el.setAttribute('aria-pressed', String(isSelected));
+    });
+    this.envModalGridEl.querySelectorAll<HTMLElement>('[data-env-id]').forEach((el) => {
+      const isSelected = el.dataset.envId === active.id;
+      el.classList.toggle('active', isSelected);
+      el.setAttribute('aria-pressed', String(isSelected));
+    });
   }
 
   private buildTurretSlots(): void {
@@ -448,6 +546,16 @@ export class GameShell {
     };
     this.root.querySelector('#btn-open-bestiary')!.addEventListener('click', openBestiary);
     this.root.querySelector('#btn-bestiary')!.addEventListener('click', openBestiary);
+
+    this.envBtnEl.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.activeModal = 'env';
+      this.syncVisibility();
+    });
+    this.root.querySelector('#btn-close-env')!.addEventListener('click', () => {
+      this.activeModal = 'none';
+      this.syncVisibility();
+    });
 
     const handleXrOrSim = async (e: Event) => {
       (e.currentTarget as HTMLButtonElement).blur();
@@ -621,6 +729,8 @@ export class GameShell {
       } else if (e.code === 'KeyB') {
         this.activeModal = this.activeModal === 'bestiary' ? 'none' : 'bestiary';
         this.syncVisibility();
+      } else if (e.code === 'KeyV') {
+        void this.scene.cycleAREnvironment(1);
       } else if (e.code === 'KeyM') {
         this.scene.toggleMute();
       }
@@ -710,6 +820,7 @@ export class GameShell {
       });
     }
 
+    this.syncEnvironmentSelection(snap.activeEnvironmentId);
     this.renderCombatLog(snap.combatLog);
 
     if (this.activeModal === 'coop') {
@@ -724,20 +835,65 @@ export class GameShell {
 
     if (entries.length === 0) {
       this.combatLogListEl.innerHTML = `<li class="combat-log-empty">Awaiting tactical telemetry…</li>`;
+      this.combatLogOverlayEl.dataset.blipCount = String(
+        this.scene.audio.getStats().logBlipCuesPlayed
+      );
       return;
     }
 
-    this.combatLogListEl.innerHTML = entries
-      .map((entry) => {
+    const emptyEl = this.combatLogListEl.querySelector('.combat-log-empty');
+    if (emptyEl) emptyEl.remove();
+
+    const nextIds = new Set(entries.map((entry) => entry.id));
+    const existingById = new Map<string, HTMLElement>();
+    for (const child of Array.from(this.combatLogListEl.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      const entryId = child.dataset.entryId;
+      if (entryId && nextIds.has(entryId)) {
+        existingById.set(entryId, child);
+      } else {
+        child.remove();
+      }
+    }
+
+    let firstNewEntry: CombatLogEntry | null = null;
+
+    entries.forEach((entry, index) => {
+      let itemEl = existingById.get(entry.id);
+      if (!itemEl) {
+        if (!firstNewEntry) firstNewEntry = entry;
         const tag = entry.wave > 0 ? `W${entry.wave}` : 'CMD';
-        return `
-          <li class="combat-log-item tone-${entry.severity}" data-category="${entry.category}">
-            <span class="combat-log-badge tabular">${tag}</span>
-            <span class="combat-log-msg">${escapeHtml(entry.message)}</span>
-            <span class="combat-log-time tabular">${escapeHtml(entry.timestampLabel)}</span>
-          </li>`;
-      })
-      .join('');
+        itemEl = document.createElement('li');
+        itemEl.className = `combat-log-item tone-${entry.severity}`;
+        itemEl.dataset.entryId = entry.id;
+        itemEl.dataset.category = entry.category;
+        itemEl.innerHTML = `
+          <span class="combat-log-badge tabular">${tag}</span>
+          <span class="combat-log-msg">${escapeHtml(entry.message)}</span>
+          <span class="combat-log-time tabular">${escapeHtml(entry.timestampLabel)}</span>
+        `;
+      }
+
+      const currentAtSlot = this.combatLogListEl.children[index] ?? null;
+      if (currentAtSlot !== itemEl) {
+        this.combatLogListEl.insertBefore(itemEl, currentAtSlot);
+      }
+    });
+
+    if (
+      firstNewEntry &&
+      this.snapshot.state === 'playing' &&
+      this.activeModal === 'none' &&
+      !this.combatLogCollapsed
+    ) {
+      this.scene.audio.playCombatLogBlip(
+        (firstNewEntry as CombatLogEntry).severity
+      );
+    }
+
+    this.combatLogOverlayEl.dataset.blipCount = String(
+      this.scene.audio.getStats().logBlipCuesPlayed
+    );
   }
 
   public async handleGameOver(snap: GameSnapshot): Promise<void> {
@@ -869,6 +1025,7 @@ export class GameShell {
     this.gameOverModal.classList.toggle('active', s === 'gameover' && this.activeModal === 'none');
     this.coopModal.classList.toggle('active', this.activeModal === 'coop');
     this.leaderboardModal.classList.toggle('active', this.activeModal === 'leaderboard');
+    this.envModal.classList.toggle('active', this.activeModal === 'env');
     this.bestiaryModal.setOpen(this.activeModal === 'bestiary');
   }
 }

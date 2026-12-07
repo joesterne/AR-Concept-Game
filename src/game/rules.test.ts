@@ -27,8 +27,10 @@ import {
   snapToIslandPoint,
 } from './rules';
 import {
+  COMBAT_LOG_BLIP_PROFILE,
   computeSpatialCueParams,
   DEFAULT_LISTENER_POSE,
+  getCombatLogBlipFreqs,
   SoundCooldownTracker,
   TURRET_FIRE_CUE_PROFILES,
   UNIT_ENTRY_CUE_PROFILES,
@@ -50,6 +52,16 @@ import {
   MAX_COMBAT_LOG_ENTRIES,
   type CombatLogEntry,
 } from './combatLog';
+import {
+  buildSimulatorEnvironments,
+  buildSimulatorManifestDataUrl,
+  buildSimulatorManifestObject,
+  cycleAREnvironment,
+  DEFAULT_AR_ENVIRONMENT_ID,
+  DEFAULT_AR_ENVIRONMENTS,
+  getAREnvironmentIndex,
+  resolveAREnvironment,
+} from './arEnvironments';
 import type { EnemyType } from './types';
 
 test('wave plan scales enemy count, hp, speed, and unlocks land/sea/air domains', () => {
@@ -275,9 +287,9 @@ test('Turret progression scales damage, fire rate, and range per unit type up to
   assert.ok(rangedMortar.splashRadius > baseMortar.splashRadius);
 });
 
-test('Combat Event Log retains only the latest 5 critical actions newest-first and formats threats & max tiers', () => {
+test('Combat Event Log retains only the latest 15 critical actions newest-first and formats threats & max tiers', () => {
   let log: CombatLogEntry[] = [];
-  for (let i = 1; i <= 7; i++) {
+  for (let i = 1; i <= 18; i++) {
     log = appendCombatEvent(log, {
       id: `ev-${i}`,
       message: `Event ${i}`,
@@ -288,12 +300,13 @@ test('Combat Event Log retains only the latest 5 critical actions newest-first a
     });
   }
 
+  assert.equal(MAX_COMBAT_LOG_ENTRIES, 15);
   assert.equal(log.length, MAX_COMBAT_LOG_ENTRIES);
   assert.deepEqual(
     log.map((e) => e.id),
-    ['ev-7', 'ev-6', 'ev-5', 'ev-4', 'ev-3']
+    Array.from({ length: 15 }, (_, idx) => `ev-${18 - idx}`)
   );
-  assert.equal(log[0].timestampLabel, '01:45');
+  assert.equal(log[0].timestampLabel, '04:30');
 
   assert.equal(
     formatWaveClearedMessage(12, ['air']),
@@ -324,6 +337,94 @@ test('Combat Event Log retains only the latest 5 critical actions newest-first a
   );
   assert.equal(formatCitadelHitMessage(0, 100), 'Citadel Core breached!');
 });
+
+test('Combat Event Log blip triggers a subtle low-frequency cue with cooldown and mute gating', () => {
+  assert.equal(COMBAT_LOG_BLIP_PROFILE.waveform, 'sine');
+  assert.ok(COMBAT_LOG_BLIP_PROFILE.startFreqHz <= 180);
+  assert.ok(COMBAT_LOG_BLIP_PROFILE.endFreqHz >= 70);
+  assert.ok(COMBAT_LOG_BLIP_PROFILE.gain <= 0.06);
+
+  for (const severity of ['info', 'good', 'warn', 'critical'] as const) {
+    const freqs = getCombatLogBlipFreqs(severity);
+    assert.ok(freqs.startFreqHz >= 100 && freqs.startFreqHz <= 180);
+    assert.ok(freqs.endFreqHz >= 70 && freqs.endFreqHz < freqs.startFreqHz);
+  }
+
+  const sm = new SoundManager();
+  assert.equal(sm.playCombatLogBlip('info', 1000), true);
+  assert.equal(sm.playCombatLogBlip('warn', 1040), false);
+  assert.equal(sm.playCombatLogBlip('good', 1120), true);
+  assert.equal(sm.getStats().logBlipCuesPlayed, 2);
+  assert.equal(sm.getStats().lastCueKey, 'ui:combat-log-blip');
+
+  sm.setMuted(true);
+  assert.equal(sm.playCombatLogBlip('critical', 1500), false);
+  assert.equal(sm.getStats().logBlipCuesPlayed, 2);
+});
+
+test('Default AR environments provide multiple distinct rooms, valid XR Blocks manifests, and deterministic cycling', () => {
+  assert.ok(DEFAULT_AR_ENVIRONMENTS.length >= 6);
+  const ids = new Set(DEFAULT_AR_ENVIRONMENTS.map((env) => env.id));
+  assert.equal(ids.size, DEFAULT_AR_ENVIRONMENTS.length);
+
+  assert.equal(resolveAREnvironment(undefined).id, DEFAULT_AR_ENVIRONMENT_ID);
+  assert.equal(resolveAREnvironment('unknown-env').id, DEFAULT_AR_ENVIRONMENT_ID);
+  assert.equal(resolveAREnvironment('OFFICE').id, 'office');
+  assert.equal(getAREnvironmentIndex('living-room'), 1);
+
+  const allowedManifestKeys = new Set([
+    'name',
+    'scenePath',
+    'videoPath',
+    'scenePlanesPath',
+    'navMeshPath',
+    'position',
+    'quaternion',
+    'scale',
+    'locations',
+    'objects',
+    'lighting',
+  ]);
+
+  const simEnvs = buildSimulatorEnvironments('https://example.com/assets/');
+  assert.equal(simEnvs.length, DEFAULT_AR_ENVIRONMENTS.length);
+
+  for (let i = 0; i < DEFAULT_AR_ENVIRONMENTS.length; i++) {
+    const preset = DEFAULT_AR_ENVIRONMENTS[i];
+    const manifest = buildSimulatorManifestObject(
+      preset,
+      'https://example.com/assets/'
+    );
+    for (const key of Object.keys(manifest)) {
+      assert.ok(
+        allowedManifestKeys.has(key),
+        `Unexpected XR Blocks manifest key: ${key}`
+      );
+    }
+
+    const dataUrl = buildSimulatorManifestDataUrl(
+      preset,
+      'https://example.com/assets/'
+    );
+    assert.ok(dataUrl.startsWith('data:application/json,'));
+    const decoded = JSON.parse(
+      decodeURIComponent(dataUrl.slice('data:application/json,'.length))
+    );
+    assert.equal(decoded.name, preset.name);
+    assert.equal(simEnvs[i].name, preset.name);
+    assert.equal(simEnvs[i].manifestPath, dataUrl);
+  }
+
+  const next = cycleAREnvironment('holo-deck', 1);
+  assert.equal(next.id, 'living-room');
+  const wrappedBack = cycleAREnvironment('holo-deck', -1);
+  assert.equal(
+    wrappedBack.id,
+    DEFAULT_AR_ENVIRONMENTS[DEFAULT_AR_ENVIRONMENTS.length - 1].id
+  );
+});
+
+
 
 
 

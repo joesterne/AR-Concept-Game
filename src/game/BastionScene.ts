@@ -77,6 +77,16 @@ import {
   type CombatEventSeverity,
   type CombatLogEntry,
 } from './combatLog';
+import {
+  buildSimulatorManifestDataUrl,
+  cycleAREnvironment as cycleAREnvironmentPreset,
+  DEFAULT_AR_ENVIRONMENT_ID,
+  DEFAULT_AR_ENVIRONMENTS,
+  getAREnvironmentIndex,
+  resolveAREnvironment,
+  type AREnvironmentId,
+  type AREnvironmentPreset,
+} from './arEnvironments';
 
 // Pre-allocated zero-GC scratch math objects
 const _vecA = new THREE.Vector3();
@@ -254,6 +264,7 @@ export class BastionScene extends xb.Script {
   private combatLog: CombatLogEntry[] = [];
   private missionElapsedSec = 0;
   private lastCitadelLogAt = -10;
+  private activeEnvironmentId: AREnvironmentId = DEFAULT_AR_ENVIRONMENT_ID;
 
   // Co-op State
   private coopPlayers: CoopPlayerInfo[] = [];
@@ -273,6 +284,14 @@ export class BastionScene extends xb.Script {
   private hoverIslandLocal: { x: number; z: number } | null = null;
   private lastHudNotify = 0;
 
+  // Lighting & Environment Stage
+  private hemiLight: THREE.HemisphereLight | null = null;
+  private keyLight: THREE.DirectionalLight | null = null;
+  private rimLight: THREE.DirectionalLight | null = null;
+  private stageHorizonRing: THREE.Mesh | null = null;
+  private stageGridHelper: THREE.PolarGridHelper | null = null;
+  private simulatorEnvListener: ((ev: Event) => void) | null = null;
+
   // Spatial XR UI Card & Quest 3 Controller State
   private spatialCard: xb.UICard | null = null;
   private spatialWaveText: xb.UIText | null = null;
@@ -282,6 +301,7 @@ export class BastionScene extends xb.Script {
   private spatialUpgradeText: xb.UIText | null = null;
   private spatialUpgradeBtns = new Map<UpgradeStat, xb.UIButton>();
   private spatialSellBtn: xb.UIButton | null = null;
+  private spatialEnvBtn: xb.UIButton | null = null;
   private spatialBestiaryToggleBtn: xb.UIButton | null = null;
   private spatialBestiaryCard: xb.UICard | null = null;
   private spatialBestiaryVisible = false;
@@ -310,11 +330,15 @@ export class BastionScene extends xb.Script {
   private softwareLoopTimer: number | null = null;
 
   constructor(callbacks: {
+    initialEnvironmentId?: AREnvironmentId;
     onSnapshot: (snapshot: GameSnapshot) => void;
     onBanner: (msg: string, tone?: 'info' | 'warn' | 'good') => void;
     onGameOver: (snapshot: GameSnapshot) => void;
   }) {
     super();
+    this.activeEnvironmentId = callbacks.initialEnvironmentId
+      ? resolveAREnvironment(callbacks.initialEnvironmentId).id
+      : DEFAULT_AR_ENVIRONMENT_ID;
     this.onSnapshotChange = callbacks.onSnapshot;
     this.onBannerMessage = callbacks.onBanner;
     this.onGameOverCallback = callbacks.onGameOver;
@@ -362,12 +386,17 @@ export class BastionScene extends xb.Script {
     this.arenaRoot.add(this.enemiesGroup);
     this.arenaRoot.add(this.allyBeaconsGroup);
 
+    this.setupEnvironmentStage();
     this.setupPlacementGhost();
     this.setupPools();
     this.setupPulseWave();
     this.setupSpatialCard();
     this.bindDesktopInputs();
     this.bindNetworkEvents();
+    this.bindSimulatorEnvironmentEvents();
+
+    // Apply initial default AR environment lighting & backdrop
+    this.applyAREnvironmentVisuals(this.activeEnvironmentId);
 
     // Place 1 starter Pulse Cannon so the opening vista immediately shows a live turret
     this.placeStarterBastionTurret();
@@ -486,21 +515,7 @@ export class BastionScene extends xb.Script {
   }
 
   public onXRSessionStarted(): void {
-    const blendMode = xb.core.environmentBlendMode;
-    if (blendMode === 'opaque') {
-      xb.core.scene.background = new THREE.Color(0x06111e);
-      xb.core.scene.fog = new THREE.FogExp2(0x06111e, 0.085);
-      if (this.islandRig) {
-        (this.islandRig.oceanMesh.material as THREE.MeshStandardMaterial).opacity = 0.9;
-      }
-    } else {
-      // Quest 3 Passthrough Mixed Reality ('alpha-blend' or 'additive')
-      xb.core.scene.background = null;
-      xb.core.scene.fog = null;
-      if (this.islandRig) {
-        (this.islandRig.oceanMesh.material as THREE.MeshStandardMaterial).opacity = 0.72;
-      }
-    }
+    this.applyAREnvironmentVisuals(this.activeEnvironmentId);
 
     if (this.state === 'title') {
       this.startNewGame(Boolean(this.network.roomCode));
@@ -518,11 +533,7 @@ export class BastionScene extends xb.Script {
   }
 
   public onXRSessionEnded(): void {
-    xb.core.scene.background = new THREE.Color(0x06111e);
-    xb.core.scene.fog = new THREE.FogExp2(0x06111e, 0.085);
-    if (this.islandRig) {
-      (this.islandRig.oceanMesh.material as THREE.MeshStandardMaterial).opacity = 0.9;
-    }
+    this.applyAREnvironmentVisuals(this.activeEnvironmentId);
     this.arenaDragController = null;
     this.xrButtonPrev.clear();
     this.spatialHudVisible = false;
@@ -532,9 +543,191 @@ export class BastionScene extends xb.Script {
 
   public onSimulatorStarted(): void {
     this.frameOverviewCamera(this.state === 'title');
+    this.applyAREnvironmentVisuals(this.activeEnvironmentId);
     this.updateSpatialCardVisibility();
     xb.core.resume();
     this.emitSnapshot(true);
+  }
+
+  public getActiveEnvironment(): AREnvironmentPreset {
+    return resolveAREnvironment(this.activeEnvironmentId);
+  }
+
+  public async setAREnvironment(
+    envId: AREnvironmentId,
+    announce = true
+  ): Promise<AREnvironmentPreset> {
+    const preset = resolveAREnvironment(envId);
+    const changed = preset.id !== this.activeEnvironmentId;
+    this.activeEnvironmentId = preset.id;
+
+    try {
+      localStorage.setItem('aegis_ar_env', preset.id);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+
+    if (xb.core.options?.simulator) {
+      xb.core.options.simulator.activeEnvironmentIndex = getAREnvironmentIndex(
+        preset.id
+      );
+    }
+
+    this.applyAREnvironmentVisuals(preset.id);
+
+    if (xb.core.simulatorRunning && xb.core.simulator) {
+      try {
+        await xb.core.simulator.setEnvironment(
+          preset.name,
+          buildSimulatorManifestDataUrl(preset, xb.XR_BLOCKS_ASSETS_PATH)
+        );
+      } catch (err) {
+        console.warn('AR simulator room asset load note:', err);
+      }
+    }
+
+    if (changed && this.state === 'playing') {
+      this.pushCombatEvent('turret', 'info', `AR Environment: ${preset.name}`);
+    }
+    if (announce) {
+      this.onBannerMessage(`AR Environment · ${preset.name}`, 'info');
+    }
+    this.emitSnapshot(true);
+    return preset;
+  }
+
+  public async cycleAREnvironment(delta = 1): Promise<AREnvironmentPreset> {
+    const next = cycleAREnvironmentPreset(this.activeEnvironmentId, delta);
+    return this.setAREnvironment(next.id, true);
+  }
+
+  private bindSimulatorEnvironmentEvents(): void {
+    this.simulatorEnvListener = (ev: Event) => {
+      const idx = (ev as CustomEvent & { environmentIndex?: number })
+        .environmentIndex;
+      if (typeof idx !== 'number') return;
+      const preset = DEFAULT_AR_ENVIRONMENTS[idx];
+      if (!preset || preset.id === this.activeEnvironmentId) return;
+      this.activeEnvironmentId = preset.id;
+      try {
+        localStorage.setItem('aegis_ar_env', preset.id);
+      } catch {
+        // Ignore storage errors
+      }
+      this.applyAREnvironmentVisuals(preset.id);
+      this.emitSnapshot(true);
+    };
+    window.addEventListener(
+      'setSimulatorEnvironment',
+      this.simulatorEnvListener
+    );
+  }
+
+  private setupEnvironmentStage(): void {
+    const stageRingGeo = new THREE.RingGeometry(
+      SEA_OUTER_RADIUS + 0.06,
+      SEA_OUTER_RADIUS + 0.11,
+      64
+    );
+    stageRingGeo.rotateX(-Math.PI / 2);
+    const stageRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(stageRingGeo, stageRingMat);
+    ring.position.y = -0.05;
+    ring.xb = { pointerEvents: 'none' };
+    this.stageHorizonRing = ring;
+
+    const polarGrid = new THREE.PolarGridHelper(
+      SEA_OUTER_RADIUS + 0.72,
+      12,
+      5,
+      64,
+      0x38bdf8,
+      0x0f2942
+    );
+    polarGrid.position.y = -0.056;
+    const gridMat = polarGrid.material;
+    if (Array.isArray(gridMat)) {
+      gridMat.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.24;
+      });
+    } else if (gridMat) {
+      gridMat.transparent = true;
+      gridMat.opacity = 0.24;
+    }
+    polarGrid.xb = { pointerEvents: 'none' };
+    this.stageGridHelper = polarGrid;
+
+    this.arenaRoot.add(ring, polarGrid);
+  }
+
+  private applyAREnvironmentVisuals(envId: AREnvironmentId): void {
+    const preset = resolveAREnvironment(envId);
+    const inXr = Boolean(xb.core.renderer?.xr?.isPresenting);
+    const passthrough = inXr && xb.core.environmentBlendMode !== 'opaque';
+    const simRoomActive =
+      Boolean(xb.core.simulatorRunning) && !inXr && preset.hasPhysicalRoom;
+
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(preset.lighting.hemiSkyHex);
+      this.hemiLight.groundColor.setHex(preset.lighting.hemiGroundHex);
+      this.hemiLight.intensity = preset.lighting.hemiIntensity;
+    }
+    if (this.keyLight) {
+      this.keyLight.color.setHex(preset.lighting.keyColorHex);
+      this.keyLight.intensity = preset.lighting.keyIntensity;
+    }
+    if (this.rimLight) {
+      this.rimLight.color.setHex(preset.lighting.rimColorHex);
+      this.rimLight.intensity = preset.lighting.rimIntensity;
+    }
+
+    const renderer = xb.core.renderer as THREE.WebGLRenderer | undefined;
+    if (renderer) {
+      renderer.toneMappingExposure = preset.atmosphere.exposure;
+    }
+
+    if (this.islandRig) {
+      const oceanMat = this.islandRig.oceanMesh
+        .material as THREE.MeshStandardMaterial;
+      oceanMat.color.setHex(preset.atmosphere.oceanTintHex);
+      oceanMat.emissive.setHex(preset.atmosphere.oceanEmissiveHex);
+      oceanMat.emissiveIntensity = preset.atmosphere.oceanEmissiveIntensity;
+      oceanMat.opacity = passthrough || simRoomActive ? 0.72 : 0.9;
+    }
+
+    if (this.stageHorizonRing) {
+      this.stageHorizonRing.visible = !passthrough;
+      const mat = this.stageHorizonRing.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(preset.atmosphere.stageRingHex);
+      mat.opacity = simRoomActive ? 0.28 : 0.44;
+    }
+
+    if (this.stageGridHelper) {
+      this.stageGridHelper.visible =
+        !passthrough && !simRoomActive && preset.atmosphere.stageGridVisible;
+    }
+
+    if (xb.core.scene) {
+      if (passthrough || simRoomActive) {
+        xb.core.scene.background = null;
+        xb.core.scene.fog = null;
+      } else {
+        xb.core.scene.background = new THREE.Color(
+          preset.atmosphere.backgroundHex
+        );
+        xb.core.scene.fog = new THREE.FogExp2(
+          preset.atmosphere.fogHex,
+          preset.atmosphere.fogDensity
+        );
+      }
+    }
   }
 
   public recenterArenaToHead(announce = true): void {
@@ -638,6 +831,7 @@ export class BastionScene extends xb.Script {
   private setupLighting(): void {
     const hemi = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 1.35);
     hemi.position.set(0, 6, 0);
+    this.hemiLight = hemi;
     this.add(hemi);
 
     const key = new THREE.DirectionalLight(0xfff1d6, 2.2);
@@ -654,10 +848,12 @@ export class BastionScene extends xb.Script {
       key.shadow.bias = -0.0005;
       key.shadow.normalBias = 0.02;
     }
+    this.keyLight = key;
     this.add(key);
 
     const rim = new THREE.DirectionalLight(0x38bdf8, 0.9);
     rim.position.set(-2.5, 2.2, -3.4);
+    this.rimLight = rim;
     this.add(rim);
   }
 
@@ -923,6 +1119,12 @@ export class BastionScene extends xb.Script {
           icon: 'menu_book',
           style: { width: '100%', ...utilityBtnStyle },
           onClick: () => void this.toggleSpatialBestiary(),
+        })),
+        (this.spatialEnvBtn = new xb.UIButton({
+          label: `AR Env: ${this.getActiveEnvironment().shortLabel}`,
+          icon: 'public',
+          style: { width: '100%', ...inactiveBtnStyle },
+          onClick: () => void this.cycleAREnvironment(1),
         })),
         new xb.UIExitButton(),
       ],
@@ -1884,7 +2086,11 @@ export class BastionScene extends xb.Script {
       .join(' + ');
     this.pushCombatEvent(
       'wave',
-      waveNum >= 3 ? 'warn' : 'info',
+      waveNum >= 6 && waveNum % 3 === 0
+        ? 'critical'
+        : waveNum >= 3
+          ? 'warn'
+          : 'info',
       formatWaveInboundMessage(waveNum, this.wavePlan.domains)
     );
     this.onBannerMessage(
@@ -2792,6 +2998,7 @@ export class BastionScene extends xb.Script {
       activeDomains,
       turretUpgrades: cloneUpgrades(this.turretUpgrades),
       combatLog: [...this.combatLog],
+      activeEnvironmentId: this.activeEnvironmentId,
     };
   }
 
@@ -2838,6 +3045,9 @@ export class BastionScene extends xb.Script {
       if (this.spatialSellBtn) {
         this.spatialSellBtn.disabled = !this.selectedTurretId;
       }
+      if (this.spatialEnvBtn) {
+        this.spatialEnvBtn.label = `AR Env: ${resolveAREnvironment(snap.activeEnvironmentId).shortLabel}`;
+      }
     }
   }
 
@@ -2851,6 +3061,12 @@ export class BastionScene extends xb.Script {
   public dispose(): void {
     if (this.softwareLoopTimer !== null) {
       clearTimeout(this.softwareLoopTimer);
+    }
+    if (this.simulatorEnvListener) {
+      window.removeEventListener(
+        'setSimulatorEnvironment',
+        this.simulatorEnvListener
+      );
     }
     this.disposeSpatialBestiaryModel();
     this.textures?.dispose();
